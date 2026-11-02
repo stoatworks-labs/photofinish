@@ -11,7 +11,7 @@ namespace photofinish
     header comment: the SDK defect it works around is the same one everywhere,
     and a second implementation of it is a second thing to get wrong.
 
-    Three things on top of the SDK's FFGLFBO.
+    Four things on top of the SDK's FFGLFBO.
 
     **It reallocates only when it has to.** Ensure() is called every frame and
     is a no-op in the overwhelming majority of them. The ring reallocates when
@@ -38,6 +38,12 @@ namespace photofinish
 
     `Sampling::Mipmapped` is carried over unused. Nothing here reduces a
     picture, and a mip chain on the ring would be a chain of averaged instants.
+
+    **It has no depth buffer.** `FFGLFBO::Initialise()` always attaches a
+    24-bit depth renderbuffer the size of the picture, and nothing here draws
+    with depth: at 4K that is about 32 MB a buffer for nothing. Ensure()
+    allocates through InitialiseColourOnly() instead, the same steps with the
+    colour texture alone.
 */
 class PassBuffer : public ffglex::FFGLFBO
 {
@@ -94,6 +100,11 @@ public:
 	}
 
 private:
+	/// FFGLFBO::Initialise() less the depth renderbuffer: the framebuffer, the
+	/// colour texture and its attachment, and everything released again if
+	/// the framebuffer is not complete.
+	bool InitialiseColourOnly( GLsizei requestedWidth, GLsizei requestedHeight, GLint format );
+
 	Sampling sampling = Sampling::Nearest;
 };
 
