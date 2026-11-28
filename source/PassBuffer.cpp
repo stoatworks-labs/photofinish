@@ -75,10 +75,17 @@ void PassBuffer::Clear()
 	if( fboID == 0 )
 		return;
 
+	//The clear colour is the HOST's state as much as the framebuffer and the
+	//viewport are, and this runs inside ProcessOpenGL on every frame that
+	//allocates or empties a buffer. Left at zero, the host's next glClear --
+	//which it set its own colour for, once -- clears to transparent black on
+	//exactly those frames and no others. `pftest --glstate` is the guard.
 	GLint previousFBO           = 0;
 	GLint previousViewport[ 4 ] = { 0, 0, 0, 0 };
+	GLfloat previousClear[ 4 ]  = { 0.0f, 0.0f, 0.0f, 0.0f };
 	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFBO );
 	glGetIntegerv( GL_VIEWPORT, previousViewport );
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, previousClear );
 
 	glBindFramebuffer( GL_FRAMEBUFFER, fboID );
 	glViewport( 0, 0, width, height );
@@ -87,6 +94,7 @@ void PassBuffer::Clear()
 
 	glBindFramebuffer( GL_FRAMEBUFFER, previousFBO );
 	glViewport( previousViewport[ 0 ], previousViewport[ 1 ], previousViewport[ 2 ], previousViewport[ 3 ] );
+	glClearColor( previousClear[ 0 ], previousClear[ 1 ], previousClear[ 2 ], previousClear[ 3 ] );
 }
 
 void PassBuffer::GenerateMipmaps()

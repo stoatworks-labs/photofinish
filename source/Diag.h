@@ -32,6 +32,14 @@ namespace photofinish::diag
 {
 
 /// Open the log file and record the plugin build, once per process.
+///
+/// Called from InitGL, NOT from the constructor. Arena constructs every plugin
+/// it finds at its startup scan, and Arena 7.29 builds a new instance on one
+/// thread while it deinitialises the plugin on another: the SDK re-reads its
+/// prototype after the constructor returns, so a constructor that takes
+/// milliseconds -- creating a folder and appending a line to a file -- is the
+/// window that prototype is deleted in. A constructor must take microseconds;
+/// `pftest --construct` holds it to that.
 void init();
 
 void info( const std::string& message );

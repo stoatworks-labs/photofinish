@@ -495,10 +495,21 @@ function createRenderer(gl, quad) {
       const sched = frozen ? { columns: 0, phase: columnPhase } : advance(columnPhase, dt, period);
       columnPhase = sched.phase;
 
-      // Never more than a whole ring in one frame.
-      let columns = Math.min(sched.columns, ringLength);
-      // Once is the mode that stops. Build and Scroll wrap for ever.
-      if (fill === kFillOnce && filled + columns > ringLength) columns = Math.max(0, ringLength - filled);
+      // Never more than a whole ring in one frame -- and the columns skipped
+      // are the EARLIEST, because writing them all would leave the ring holding
+      // the newest ringLength with the head `owed` slots on. Once is the mode
+      // that stops, and keeps the first columns of the take.
+      const owed = sched.columns;
+      let columns = owed;
+      let first = 0;
+      if (fill === kFillOnce) {
+        columns = Math.min(owed, Math.max(0, ringLength - filled));
+      } else if (owed > ringLength) {
+        first = owed - ringLength;
+        columns = ringLength;
+        writePos = (writePos + first) % ringLength;
+        filled = Math.min(ringLength, filled + first);
+      }
 
       if (columns > 0) {
         ring.bind();
@@ -520,7 +531,7 @@ function createRenderer(gl, quad) {
         slitShader.set('HalfTexel', 0.5 / pictureWidth, 0.5 / pictureHeight);
 
         for (let i = 0; i < columns; i += 1) {
-          slitShader.set('Blend', blendAt(i, phaseBefore, dt, period));
+          slitShader.set('Blend', blendAt(first + i, phaseBefore, dt, period));
 
           // ONE COLUMN of the ring: a viewport one pixel wide rasterises
           // exactly this column of the full-frame quad and nothing else.

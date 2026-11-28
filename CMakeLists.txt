@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Photofinish
-    VERSION 0.1.0
+    VERSION 0.1.1
     LANGUAGES CXX
 )
 
@@ -81,12 +81,21 @@ add_library(photofinish_core OBJECT
     source/StoatworksAboutParams.h
     source/Photofinish.h
     source/Photofinish.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 
 target_include_directories(photofinish_core PUBLIC source)
 target_link_libraries(photofinish_core PUBLIC ffgl::sdk)
 target_compile_definitions(photofinish_core PUBLIC PHOTOFINISH_VERSION="${PROJECT_VERSION}")
 set_target_properties(photofinish_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# PF01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(photofinish_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" PF01)
 
 # On Windows/Linux the SDK headers we include pull in <GL/glew.h>. The SDK
 # links GLEW privately, so consumers need it too -- for the include path and
@@ -173,5 +182,11 @@ if(PHOTOFINISH_BUILD_TOOLS AND APPLE)
     add_test(NAME sync     COMMAND pftest --sync)
     add_test(NAME slit     COMMAND pftest --slit)
     add_test(NAME resize   COMMAND pftest --resize)
+    add_test(NAME glstate  COMMAND pftest --glstate)
+    add_test(NAME hostclock COMMAND pftest --hostclock)
+    add_test(NAME overrun  COMMAND pftest --overrun)
     add_test(NAME negative COMMAND pftest --negative)
+    # Not --construct: it is a timing assertion (a millisecond, against about
+    # 30 us here), and a shared CI runner is the one place a timing can be
+    # wrong for a reason that is nothing to do with the plugin. verify.sh runs it.
 endif()

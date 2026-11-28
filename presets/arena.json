@@ -1,0 +1,96 @@
+{
+  "SW Photofinish": {
+    "kind": "effect",
+    "uid": "PF01",
+    "keep": [
+      "Opacity",
+      "Slit Position",
+      "Axis",
+      "Direction",
+      "Mix",
+      "Freeze"
+    ],
+    "presets": [
+      {
+        "name": "Finish Line",
+        "params": {
+          "Slit Width": 0.0,
+          "Slit Angle": 0.5,
+          "Time Per Column": 0.307,
+          "Sweep Length": 1.0,
+          "Sync": "Free",
+          "Interpolate": "Linear",
+          "Fill": "Scroll",
+          "Background": "Black"
+        }
+      },
+      {
+        "name": "Long Exposure",
+        "params": {
+          "Slit Width": 0.667,
+          "Slit Angle": 0.5,
+          "Time Per Column": 0.2066,
+          "Sweep Length": 1.0,
+          "Sync": "Free",
+          "Interpolate": "Linear",
+          "Fill": "Scroll",
+          "Background": "Black"
+        }
+      },
+      {
+        "name": "Strip Printer",
+        "params": {
+          "Slit Width": 0.0,
+          "Slit Angle": 0.5,
+          "Time Per Column": 0.4073,
+          "Sweep Length": 1.0,
+          "Sync": "Free",
+          "Interpolate": "Linear",
+          "Fill": "Build",
+          "Background": "Source"
+        }
+      },
+      {
+        "name": "Beat Sweep",
+        "params": {
+          "Slit Width": 0.333,
+          "Slit Angle": 0.5,
+          "Sweep Length": 0.5,
+          "Sync": "Beat",
+          "Interpolate": "Nearest",
+          "Fill": "Build",
+          "Background": "Black"
+        },
+        "leave": [
+          "Time Per Column"
+        ]
+      },
+      {
+        "name": "Rolling Shutter",
+        "params": {
+          "Slit Width": 0.0,
+          "Slit Angle": 0.75,
+          "Time Per Column": 0.2066,
+          "Sweep Length": 1.0,
+          "Sync": "Free",
+          "Interpolate": "Linear",
+          "Fill": "Scroll",
+          "Background": "Black"
+        }
+      },
+      {
+        "name": "Fast Film",
+        "params": {
+          "Slit Width": 0.0,
+          "Slit Angle": 0.5,
+          "Time Per Column": 0.0,
+          "Sweep Length": 1.0,
+          "Sync": "Free",
+          "Interpolate": "Linear",
+          "Fill": "Scroll",
+          "Background": "Black"
+        }
+      }
+    ]
+  }
+}

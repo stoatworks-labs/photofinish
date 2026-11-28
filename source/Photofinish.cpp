@@ -1,5 +1,6 @@
 #include "Photofinish.h"
 
+#include "ArenaPresets.h"
 #include "Diag.h"
 #include "Shaders.h"
 #include "Strip.h"
@@ -53,6 +54,19 @@ const char* const kBackgroundNames[] = { "Black", "Source", "Transparent" };
 /// Frames that must agree before the host's clock unit is settled.
 constexpr int kClockVotes = 4;
 
+/// Closer together than this, in seconds of host time, is the same instant
+/// drawn again rather than a new frame. Resolume draws each instant for its
+/// preview, its output and a thumbnail, with the same SetTime before each
+/// (measured in Arena 7.29 across the fleet). Half a millisecond is 2000 fps,
+/// which no real frame rate reaches.
+constexpr double kRepeatSeconds = 0.0005;
+
+/// More repeats in a row than any host draws one instant for. Past this the
+/// host's clock has stopped rather than repeated, and every draw counts again
+/// -- which for a host that never moves its clock means the real clock, as
+/// before repeats were detected at all.
+constexpr int kMaxRepeats = 8;
+
 /// Wall clock, for hosts that never call SetTime. Steady rather than system,
 /// so nothing here moves when the machine's clock is corrected.
 double wallSeconds()
@@ -79,6 +93,19 @@ bool nameLess( const char* a, const char* b )
 int optionValue( float stored, int count )
 {
 	return std::clamp( static_cast< int >( std::lround( stored ) ), 0, count - 1 );
+}
+} // namespace
+
+//---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	photofinish::diag::init();
+	photofinish::diag::info( message );
 }
 } // namespace
 
@@ -224,12 +251,27 @@ Photofinish::Photofinish()
 
 	FFGLLog::LogToHost( "Created Photofinish effect" );
 
-	diag::init();
+	//diag::init() is NOT called here; InitGL does it. Arena constructs every
+	//plugin at its startup scan, and Arena 7.29 deinitialises a plugin on one
+	//thread while instantiating the next on another -- the SDK re-reads its
+	//prototype after this constructor returns, so a constructor that takes
+	//milliseconds is the window the prototype is deleted in. Creating the log
+	//folder and appending a line to a file took 3-8 ms. `pftest --construct`.
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process, at Arena's plugin scan
+	// (the one constructor that has no instance being torn down beside it),
+	// and nothing outside Resolume. Its one log line opens the log early.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult Photofinish::InitGL( const FFGLViewportStruct* vp )
 {
+	//The log, once per process. Here rather than in the constructor: see the
+	//note at the end of it.
+	diag::init();
+
 	//The GL strings first, and unconditionally: when a shader will not compile
 	//it is almost always the driver or the GL version, and knowing which
 	//machine reported what is most of the diagnosis.
@@ -371,11 +413,13 @@ double Photofinish::ColumnPeriod() const
 //---------------------------------------------------------------------------
 double Photofinish::NormalisedNow()
 {
-	const double wallNow = wallSeconds();
+	const double wallNow = wallClockOverride >= 0.0 ? wallClockOverride : wallSeconds();
 	if( wallStart < 0.0 )
 		wallStart = wallNow;
 
-	const double raw = hostTime;
+	const double raw        = hostTime;
+	const double rawWas     = lastRawTime;
+	const bool undecidedWas = clockScale == 0.0;
 
 	//---------------------------------------------------------------------
 	// Host clock units.
@@ -418,11 +462,50 @@ double Photofinish::NormalisedNow()
 		lastRawTime = raw;
 	lastWallTime = wallNow;
 
+	//The frame the unit is settled on is the frame this function's answer
+	//changes CLOCK: up to now it was the real clock since the first draw, a
+	//fraction of a second, and from now on it is the host's, which in Resolume
+	//is days. ProcessOpenGL takes the difference from the last frame's answer,
+	//so left alone this one frame's step is the difference between two
+	//unrelated clocks -- clamped to kMaxFrameDelta, which is a quarter of a
+	//second of columns in one frame: sixty of them at the default film speed,
+	//every one a blend of the same two pictures, a frozen band that scrolls
+	//across the strip a moment after the effect is added. So the last frame's
+	//answer is restated on the host's clock and this frame's step is the
+	//host's own. `pftest --hostclock` is the guard.
+	if( undecidedWas && clockScale != 0.0 && lastNow >= 0.0 && rawWas >= 0.0 )
+		lastNow = rawWas * clockScale;
+
 	//Until the unit is settled -- and for a host that never calls SetTime --
 	//run on the real clock: wrong in origin but right in rate, where assuming
 	//seconds would be a thousand times fast on Resolume. Only differences of
 	//this are ever used, so a wrong origin costs nothing at all.
 	return ( raw >= 0.0 && clockScale != 0.0 ) ? raw * clockScale : wallNow - wallStart;
+}
+
+//---------------------------------------------------------------------------
+bool Photofinish::IsRepeatDraw()
+{
+	//Measured on the host's own numbers, so it works before the unit is
+	//decided: a step of exactly zero is zero in any unit, and undecided is read
+	//as seconds, which is the stricter test on a milliseconds host. Compared
+	//with the last time NormalisedNow() consumed, which a repeat never moves.
+	if( hostTime < 0.0 || lastRawTime < 0.0 )
+		return false;
+
+	const double unit  = clockScale != 0.0 ? clockScale : 1.0;
+	const double moved = ( hostTime - lastRawTime ) * unit;
+	if( moved >= 0.0 && moved < kRepeatSeconds )
+	{
+		//Counted up to one past the limit and no further, so a clock that has
+		//stopped for good cannot overflow the count.
+		if( repeatRun <= kMaxRepeats )
+			++repeatRun;
+		return repeatRun <= kMaxRepeats;
+	}
+
+	repeatRun = 0;
+	return false;
 }
 
 //---------------------------------------------------------------------------
@@ -453,26 +536,41 @@ FFResult Photofinish::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 	//---------------------------------------------------------------------
 	// Time. Differences only -- see Strip.h.
+	//
+	// A REPEAT is the instant before drawn again (see IsRepeatDraw): nothing
+	// about time moves -- not the clock, not the unit vote, not the last
+	// frame's time -- no picture is copied in and no column is taken, and the
+	// strip is drawn from the ring as it stands. On the host's clock a repeat
+	// would have asked for no columns anyway; what it protects is the first
+	// few frames, while the unit is undecided and the REAL clock is running
+	// the film. That clock moves between a preview draw and an output draw,
+	// so each repeat took columns of its own -- copies of one instant -- and
+	// moved the vote's real-time reference into the middle of the frame.
 	//---------------------------------------------------------------------
-	const double now = NormalisedNow();
-	const double dt  = lastNow >= 0.0 ? std::clamp( now - lastNow, 0.0, strip::kMaxFrameDelta )
-	                                  : 0.0;
+	const bool repeat = IsRepeatDraw();
 
-	if( ++clockFrames == 60 )
+	double dt = 0.0;
+	if( !repeat )
 	{
-		//Once, at frame 60. The clock's unit and the host's transport are both
-		//invisible from the picture and both change what every column means --
-		//and the bar phase is here rather than merely being accepted because
-		//whether a host sends one at all is the whole question behind a v0.2
-		//bar-line lock. See AGENTS.md.
-		diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime )
-		            + " scale=" + std::to_string( clockScale )
-		            + " seconds=" + std::to_string( now )
-		            + " bpm=" + std::to_string( hostBpm )
-		            + " barPhase=" + std::to_string( hostBarPhase ) );
-	}
+		const double now = NormalisedNow();
+		dt = lastNow >= 0.0 ? std::clamp( now - lastNow, 0.0, strip::kMaxFrameDelta ) : 0.0;
 
-	lastNow = now;
+		if( ++clockFrames == 60 )
+		{
+			//Once, at frame 60. The clock's unit and the host's transport are
+			//both invisible from the picture and both change what every column
+			//means -- and the bar phase is here rather than merely being
+			//accepted because whether a host sends one at all is the whole
+			//question behind a v0.2 bar-line lock. See AGENTS.md.
+			diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime )
+			            + " scale=" + std::to_string( clockScale )
+			            + " seconds=" + std::to_string( now )
+			            + " bpm=" + std::to_string( hostBpm )
+			            + " barPhase=" + std::to_string( hostBarPhase ) );
+		}
+
+		lastNow = now;
+	}
 
 	//---------------------------------------------------------------------
 	// What the controls say.
@@ -513,8 +611,13 @@ FFResult Photofinish::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 	//---------------------------------------------------------------------
 	// 1. The picture, into one of the two frame copies.
+	//
+	// Not on a repeat: the copy that holds this instant already holds it.
+	// Unless the frame copies have just been reallocated, which clears them.
 	//---------------------------------------------------------------------
-	frameIndex          = 1 - frameIndex;
+	const bool copyPicture = !repeat || !framesSeeded;
+	if( copyPicture )
+		frameIndex = 1 - frameIndex;
 	PassBuffer& frameNow = frames[ frameIndex ];
 	PassBuffer& frameWas = frames[ 1 - frameIndex ];
 
@@ -534,7 +637,8 @@ FFResult Photofinish::ProcessOpenGL( ProcessOpenGLStruct* pGL )
         quad.Draw();
 	};
 
-	copyInto( frameNow );
+	if( copyPicture )
+		copyInto( frameNow );
 
 	if( !framesSeeded )
 	{
@@ -557,11 +661,33 @@ FFResult Photofinish::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//Never more than a whole ring in one frame: past that the later columns
 	//write over work done earlier in the same frame, so the extra draws cost
 	//time and change nothing.
-	int columns = std::min( sched.columns, ringLength );
+	//
+	//Which is a statement about the LATER columns, and so the earlier ones are
+	//the ones to skip. Writing all `owed` would leave the ring holding the
+	//newest `ringLength` of them, with the head `owed` slots on; this writes
+	//exactly those, into the same slots. It used to write the first
+	//`ringLength` instead -- the oldest instants of the frame, the newest
+	//dropped -- which at a short Sweep Length and a fast film is every frame,
+	//and the strip showed the previous frame rather than this one: under
+	//Nearest, all of it. `pftest --overrun` is the guard.
+	const int owed = sched.columns;
+	int columns    = owed;
+	int first      = 0;///< this frame's index of the first column written
 
-	//Once is the mode that stops. Build and Scroll wrap for ever.
-	if( fill == kFillOnce && filled + columns > ringLength )
-		columns = std::max( 0, ringLength - filled );
+	if( fill == kFillOnce )
+	{
+		//Once is the mode that stops, and what it keeps is the FIRST columns
+		//of the take, so here the earliest really are the ones to write.
+		columns = std::min( owed, std::max( 0, ringLength - filled ) );
+	}
+	else if( owed > ringLength )
+	{
+		//Build and Scroll wrap for ever.
+		first    = owed - ringLength;
+		columns  = ringLength;
+		writePos = ( writePos + first ) % ringLength;
+		filled   = std::min( ringLength, filled + first );
+	}
 
 	if( columns > 0 )
 	{
@@ -595,7 +721,7 @@ FFResult Photofinish::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 		for( int i = 0; i < columns; ++i )
 		{
-			const double blend = strip::blendAt( i, phaseBefore, dt, columnPeriod );
+			const double blend = strip::blendAt( first + i, phaseBefore, dt, columnPeriod );
 			slitShader.Set( "Blend", static_cast< float >( blend ) );
 
 			//ONE COLUMN of the ring. The quad covers the whole of NDC, so a
@@ -737,4 +863,9 @@ void Photofinish::SetClockScaleForTest( double scale )
 void Photofinish::SetColumnPeriodForTest( double seconds )
 {
 	columnPeriodOverride = seconds;
+}
+
+void Photofinish::SetWallClockForTest( double seconds )
+{
+	wallClockOverride = seconds;
 }

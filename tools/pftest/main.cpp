@@ -25,7 +25,15 @@
 		pftest --width             a moving bar's rendered width, in closed form
 		pftest --matched           at the film speed, true proportions
 		pftest --reverse           the other way round comes out mirrored
+		pftest --sync              one whole sweep per bar, and per beat
+		pftest --slit              the slit reads the column it says it does
+		pftest --resize            a resolution change does not darken the ring
 		pftest --negative          the checks above can actually fail
+		pftest --construct         a constructor takes microseconds, the first included
+		pftest --glstate           every draw hands the host's GL state back as it found it
+		pftest --hostclock         Resolume's clock (ms, undeclared, repeats) = the declared one
+		pftest --overrun           a frame owing more than a ring keeps the newest columns
+		pftest --repeat N          draw every frame N times with the same SetTime, for any check
 		pftest --bench             the render cost, 720p through 4K
 		pftest --pipe              raw frames in, raw frames out
 
@@ -97,6 +105,13 @@ constexpr double kSkewTolerance = 0.03;
 /// The clock origin the fleet has measured Resolume reach, in milliseconds.
 /// A float's spacing here is about 0.03 s. See Strip.h.
 constexpr double kFarClockMs = 499217238.0;
+
+/// How many times every frame is drawn, with the same SetTime before each.
+/// `--repeat N` sets it for every check. Resolume draws each instant for its
+/// preview, its output and a thumbnail (measured in Arena 7.29 across the
+/// fleet), so a draw is not a frame, and every claim here has to survive
+/// being drawn three times. The picture read back is the LAST draw's.
+int g_repeat = 1;
 
 //---------------------------------------------------------------------------
 // A PNG writer. zlib ships with the OS, so this is a few chunk headers and a
@@ -592,6 +607,29 @@ struct Rig
 	ProcessOpenGLStruct process {};
 	bool started = false;
 
+	/// Draws per frame, every one with the same SetTime. See g_repeat.
+	int repeats = g_repeat;
+
+	/// Resolume's clock rather than the harness's: MILLISECONDS from
+	/// `clockOriginMs`, the unit NOT declared, and the real clock the plugin
+	/// votes against said outright -- `frame / fps` seconds at the first draw
+	/// of a frame and `wallBetweenRepeats` later at each repeat, which is how
+	/// a preview draw and an output draw are spaced in time. Set before
+	/// begin(). See --hostclock.
+	bool resolumeClock        = false;
+	double clockOriginMs      = 0.0;
+	double wallBetweenRepeats = 0.002;
+
+	/// --glstate: before InitGL and every draw, put the context in a state of
+	/// the HOST's choosing, and after it count every way the plugin left it
+	/// different. Distinctive values where the plugin must preserve one --
+	/// the clear colour, the viewport, the pixel-store alignments -- and
+	/// FFGL's defaults where it is entitled to assume them: every binding 0,
+	/// unit 0 active, blending off.
+	bool checkState = false;
+	std::map< std::string, int > leaks;
+	int stateChecks = 0;
+
 	bool begin( int w, int h )
 	{
 		width  = w;
@@ -600,17 +638,24 @@ struct Rig
 		//The harness DECLARES its clock unit rather than leaving the plugin's
 		//calibration to infer one. An absolute time handed over in a single
 		//frame is genuinely ambiguous, and an implicit unit is what let the
-		//milliseconds bug through elsewhere in the fleet.
-		plugin.SetClockScaleForTest( 1.0 );
+		//milliseconds bug through elsewhere in the fleet. --hostclock is the
+		//one place that does not, because inferring it is what a real host
+		//makes the plugin do.
+		if( !resolumeClock )
+			plugin.SetClockScaleForTest( 1.0 );
 
 		FFGLViewportStruct viewport = {};
 		viewport.width              = static_cast< FFUInt32 >( w );
 		viewport.height             = static_cast< FFUInt32 >( h );
+		if( checkState )
+			setHostState();
 		if( plugin.InitGL( &viewport ) != FF_SUCCESS )
 		{
 			std::fprintf( stderr, "InitGL failed -- see the diagnostics log for which shader\n" );
 			return false;
 		}
+		if( checkState )
+			compareHostState();
 
 		srcWidth  = w;
 		srcHeight = h;
@@ -669,18 +714,123 @@ struct Rig
 	/// and the strip would provably stay empty.
 	bool frame( int index, const Frame& source )
 	{
-		plugin.SetTime( clockOrigin + static_cast< double >( index ) / fps );
-
 		glBindTexture( GL_TEXTURE_2D, sourceTexture );
 		glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, srcWidth, srcHeight, GL_RGBA, GL_UNSIGNED_BYTE,
 		                 source.data() );
 		glBindTexture( GL_TEXTURE_2D, 0 );
 
-		glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		return plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+		const double seconds = static_cast< double >( index ) / fps;
+		for( int pass = 0; pass < std::max( 1, repeats ); ++pass )
+		{
+			if( resolumeClock )
+			{
+				plugin.SetTime( clockOriginMs + seconds * 1000.0 );
+				plugin.SetWallClockForTest( seconds + wallBetweenRepeats * pass );
+			}
+			else
+				plugin.SetTime( clockOrigin + seconds );
+
+			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( checkState )
+				setHostState();
+			if( plugin.ProcessOpenGL( &process ) != FF_SUCCESS )
+				return false;
+			if( checkState )
+				compareHostState();
+		}
+		return true;
+	}
+
+	static constexpr GLfloat kHostClear[ 4 ] = { 0.25f, 0.5f, 0.75f, 1.0f };
+	static constexpr int kHostUnits          = 8;
+	GLint hostFBO                            = 0;
+	GLint hostViewport[ 4 ]                  = {};
+
+	void setHostState()
+	{
+		while( glGetError() != GL_NO_ERROR )
+		{
+		}
+		glGetIntegerv( GL_FRAMEBUFFER_BINDING, &hostFBO );
+		//The host's viewport is part of what the plugin draws into, so the
+		//strip has to land in it -- and it must also still be there after.
+		hostViewport[ 0 ] = 3;
+		hostViewport[ 1 ] = 2;
+		hostViewport[ 2 ] = std::max( 1, width - 5 );
+		hostViewport[ 3 ] = std::max( 1, height - 4 );
+		glViewport( hostViewport[ 0 ], hostViewport[ 1 ], hostViewport[ 2 ], hostViewport[ 3 ] );
+		glClearColor( kHostClear[ 0 ], kHostClear[ 1 ], kHostClear[ 2 ], kHostClear[ 3 ] );
+		glPixelStorei( GL_PACK_ALIGNMENT, 8 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 2 );
+		glDisable( GL_BLEND );
+		glUseProgram( 0 );
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		for( int unit = kHostUnits - 1; unit >= 0; --unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + unit );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+	}
+
+	void compareHostState()
+	{
+		++stateChecks;
+		GLint value         = 0;
+		GLint viewport[ 4 ] = {};
+		GLfloat clear[ 4 ]  = {};
+
+		glGetIntegerv( GL_FRAMEBUFFER_BINDING, &value );
+		if( value != hostFBO )
+			++leaks[ "framebuffer binding" ];
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		if( std::memcmp( viewport, hostViewport, sizeof( viewport ) ) != 0 )
+			++leaks[ "viewport" ];
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+		if( std::memcmp( clear, kHostClear, sizeof( clear ) ) != 0 )
+			++leaks[ "clear colour" ];
+		glGetIntegerv( GL_PACK_ALIGNMENT, &value );
+		if( value != 8 )
+			++leaks[ "GL_PACK_ALIGNMENT" ];
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &value );
+		if( value != 2 )
+			++leaks[ "GL_UNPACK_ALIGNMENT" ];
+		if( glIsEnabled( GL_BLEND ) )
+			++leaks[ "blend enabled" ];
+		glGetIntegerv( GL_CURRENT_PROGRAM, &value );
+		if( value != 0 )
+			++leaks[ "program" ];
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &value );
+		if( value != 0 )
+			++leaks[ "VAO" ];
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &value );
+		if( value != 0 )
+			++leaks[ "array buffer" ];
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &value );
+		if( value != GL_TEXTURE0 )
+			++leaks[ "active texture unit" ];
+
+		//Reading a unit's binding means selecting it, which is itself state:
+		//unit 0 goes back afterwards so this check does not leak either.
+		for( int unit = 0; unit < kHostUnits; ++unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + unit );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &value );
+			if( value != 0 )
+				++leaks[ "texture bound on unit " + std::to_string( unit ) ];
+		}
+		glActiveTexture( GL_TEXTURE0 );
+
+		if( glGetError() != GL_NO_ERROR )
+			++leaks[ "a GL error" ];
+
+		//And back to the harness's own state, which every other check reads
+		//its pixels with.
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
 	}
 
 	/// Row 0 is the BOTTOM, as everywhere else here.
@@ -1115,13 +1265,30 @@ struct RingRun
 	std::vector< int > stamps;
 	int ringLength = 0;
 	int columns    = 0;
+	int filled     = 0;///< slots the plugin says it has written
+	int writePos   = 0;
+};
+
+/// Whose clock a ring run is on. The default is the harness's: seconds,
+/// declared. `resolume` is Arena's -- see Rig::resolumeClock.
+struct HostClock
+{
+	bool resolume = false;
+	int repeats   = 0;///< draws per frame; 0 leaves --repeat in charge
 };
 
 bool ringRun( int width, int height, float sweepLength, int fill, bool reversed, int frames,
-              RingRun& result, double clockOrigin = 0.0 )
+              RingRun& result, double clockOrigin = 0.0, const HostClock& host = HostClock {} )
 {
 	Rig rig;
 	rig.clockOrigin = clockOrigin;
+	if( host.resolume )
+	{
+		rig.resolumeClock = true;
+		rig.clockOriginMs = kFarClockMs;
+	}
+	if( host.repeats > 0 )
+		rig.repeats = host.repeats;
 	if( !rig.begin( width, height ) )
 		return false;
 
@@ -1146,6 +1313,8 @@ bool ringRun( int width, int height, float sweepLength, int fill, bool reversed,
 
 	result.ringLength = rig.plugin.RingLengthForTest();
 	result.columns    = frames - 1;//frame 0 has no previous frame, so no delta
+	result.filled     = rig.plugin.FilledForTest();
+	result.writePos   = rig.plugin.WritePosForTest();
 	result.stamps     = stampsAlongScan( rig, rig.read() );
 	return true;
 }
@@ -2234,6 +2403,347 @@ int runSync()
 }
 
 //---------------------------------------------------------------------------
+// --construct. A constructor takes microseconds, the first in a process
+// included.
+//
+// Arena constructs every plugin at its startup scan, and Arena 7.29 builds a
+// new instance on one thread while it deinitialises the plugin on another:
+// the SDK's instantiateGL reads its prototype again AFTER the plugin
+// constructor returns, and deInitialise deletes it with no lock. A slow
+// constructor is the window it is deleted in -- 16 ms crashed Arena on every
+// preset load in a sibling plugin. This one used to set up its log there, a
+// `mkdir -p` through the shell: a fork and an exec, on the first instance in
+// the process only, which is why the FIRST is reported on its own.
+//
+// Has to be the first Photofinish the process constructs, so main runs it
+// before any other check.
+//---------------------------------------------------------------------------
+int runConstruct()
+{
+	std::printf( "== construct: a constructor takes microseconds\n" );
+
+	using clock = std::chrono::steady_clock;
+
+	//A millisecond: two orders of magnitude above what the constructor
+	//should cost (declaring eighteen parameters), and still an order below
+	//the 11 ms Arena took to overtake the sibling's 16 ms one.
+	constexpr double kLimitMicroseconds = 1000.0;
+
+	double first = 0.0, worst = 0.0;
+	for( int i = 0; i < 50; ++i )
+	{
+		const auto start   = clock::now();
+		Photofinish* built = new Photofinish();
+		const auto end     = clock::now();
+		delete built;
+
+		const double us = std::chrono::duration< double, std::micro >( end - start ).count();
+		if( i == 0 )
+			first = us;
+		worst = std::max( worst, us );
+	}
+
+	std::printf( "   first %.1f us, slowest of 50 %.1f us (limit %.0f us)\n", first, worst,
+	             kLimitMicroseconds );
+	check( first < kLimitMicroseconds, "the first constructor in the process takes microseconds" );
+	check( worst < kLimitMicroseconds, "no constructor of fifty takes a millisecond" );
+
+	headline( "construct", "slowest constructor of 50, first included",
+	          figure( "%.0f us", worst ) + " (limit 1000 us)" );
+	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --glstate. Every draw hands the host's GL state back as it found it.
+//
+// The plugin runs in the host's context, so whatever it leaves behind is the
+// host's problem on the next thing it draws. FFGL lets a plugin assume the
+// default bindings on the way in and requires them on the way out; anything
+// else -- the clear colour, the viewport, the pixel-store alignments -- is the
+// host's and has to come back as it was. Each case runs through the frames
+// that ALLOCATE, because those are the ones that clear a buffer: the first,
+// a Sweep Length change, an Axis flip and a resolution change.
+//---------------------------------------------------------------------------
+int runGlState()
+{
+	std::printf( "== glstate: every draw hands the host's GL state back as it found it\n" );
+
+	struct Case
+	{
+		const char* name;
+		std::vector< std::pair< const char*, float > > settings;
+		bool resize;
+	};
+	const Case cases[] = {
+		{ "defaults, first frames", {}, false },
+		{ "fastest film, widest slit", { { "Time Per Column", 0.0f }, { "Slit Width", 1.0f } }, false },
+		{ "Sweep Length moved mid-take", {}, false },
+		{ "Axis flipped mid-take", {}, false },
+		{ "resolution change mid-take", {}, true },
+		{ "Freeze, Source, half Mix", { { "Freeze", 1.0f }, { "Background", 1.0f }, { "Mix", 0.5f } }, false },
+	};
+
+	int totalLeaks = 0;
+	int totalDraws = 0;
+	for( size_t i = 0; i < sizeof( cases ) / sizeof( cases[ 0 ] ); ++i )
+	{
+		const Case& c = cases[ i ];
+		Rig rig;
+		rig.checkState = true;
+		if( !rig.begin( 320, 180 ) )
+			return 1;
+		for( const auto& setting : c.settings )
+			if( !rig.set( setting.first, setting.second ) )
+				return 1;
+
+		int w = 320, h = 180;
+		for( int k = 0; k < 40; ++k )
+		{
+			if( k == 20 )
+			{
+				if( i == 2 )
+					rig.set( "Sweep Length", 0.5f );
+				if( i == 3 )
+					rig.set( "Axis", static_cast< float >( kAxisVertical ) );
+				if( c.resize )
+				{
+					w = 400;
+					h = 200;
+					rig.resizeSource( w, h );
+				}
+			}
+			if( !rig.frame( k, demoCard( w, h, k ) ) )
+				return 1;
+		}
+
+		int leaked = 0;
+		std::string what;
+		for( const auto& leak : rig.leaks )
+		{
+			leaked += leak.second;
+			what += "  " + leak.first + " x" + std::to_string( leak.second );
+		}
+		std::printf( "   %-30s InitGL + %d draws, %d left changed%s\n", c.name,
+		             rig.stateChecks - 1, leaked, what.c_str() );
+		check( leaked == 0, std::string( c.name ) + ": the host's GL state comes back as it was" );
+		totalLeaks += leaked;
+		totalDraws += rig.stateChecks;
+	}
+
+	headline( "glstate", "host GL state left changed",
+	          std::to_string( totalLeaks ) + " of " + std::to_string( totalDraws )
+	              + " InitGL calls and draws" );
+	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --hostclock. Resolume's own clock gives the same strip as the harness's.
+//
+// Every other check DECLARES its clock -- seconds, said outright -- and so
+// never runs the path a real host puts the plugin on: the unit is not
+// declared, the plugin works it out by comparing the host's clock with the
+// real one over the first few frames, and runs on the real clock until it
+// has. Resolume sends MILLISECONDS, days into a session, and draws every
+// instant more than once with the real clock moving in between. That is
+// what this drives, through the plugin's own vote, and it asserts the
+// result cannot be told from the declared take:
+//
+//   - the same NUMBER of columns, exactly. The frame the unit is settled on
+//     used to take its step between two different clocks -- the real one
+//     since the first draw, a fraction of a second, and the host's, days --
+//     and kMaxFrameDelta turned that into a quarter of a second of columns
+//     in one frame: fifteen at one column a frame, sixty at the default film
+//     speed, all a blend of the same two pictures;
+//   - the same strip, column for column;
+//   - drawn three times or once, the same picture to the bit, at the fastest
+//     film speed. Before the unit is settled the real clock is what runs the
+//     film, and it moves between a preview draw and an output draw, so every
+//     repeat used to take columns of its own: copies of one instant.
+//---------------------------------------------------------------------------
+int runHostClock()
+{
+	std::printf( "== hostclock: Resolume's clock -- ms, undeclared, %.0f ms in, every instant"
+	             " drawn 3 times\n", kFarClockMs );
+
+	int worstColumns = 0;
+	int worstStamps  = 0;
+	int repeatPixels = 0;
+
+	struct Case
+	{
+		int frames;
+		const char* label;
+	};
+	//Half full, so the count is visible as `filled`; and wrapped, so the
+	//comparison covers a whole ring that went round more than once.
+	const Case cases[] = { { 150, "half full" }, { 500, "wrapped  " } };
+
+	for( const Case& c : cases )
+	{
+		RingRun declared, resolume;
+		if( !ringRun( 320, 180, 1.0f, kFillScroll, false, c.frames, declared, 0.0, HostClock { false, 1 } )
+		    || !ringRun( 320, 180, 1.0f, kFillScroll, false, c.frames, resolume, 0.0, HostClock { true, 3 } ) )
+			return 1;
+
+		//Columns taken beyond the declared take's, modulo the ring: the head
+		//is the count modulo the length whether or not the ring is full.
+		const int L     = declared.ringLength;
+		const int extra = ( ( resolume.writePos - declared.writePos ) % L + L ) % L;
+
+		int differ = 0;
+		for( size_t x = 0; x < declared.stamps.size(); ++x )
+			if( declared.stamps[ x ] != resolume.stamps[ x ] )
+				++differ;
+
+		std::printf( "   %s %d frames: declared %d written (head %d), Resolume's clock %d written"
+		             " (head %d); %d of %zu columns differ\n",
+		             c.label, c.frames, declared.filled, declared.writePos, resolume.filled,
+		             resolume.writePos, differ, declared.stamps.size() );
+		check( resolume.filled == declared.filled && resolume.writePos == declared.writePos,
+		       std::string( c.label ) + ": the same number of columns as the declared clock, exactly" );
+		check( differ == 0, std::string( c.label ) + ": the same strip as the declared clock" );
+		worstColumns = std::max( worstColumns, std::abs( extra ) );
+		worstStamps  = std::max( worstStamps, differ );
+	}
+
+	//Drawn three times or once, at the fastest film speed and on a moving
+	//picture, so a column taken in a repeat draw has nowhere to hide.
+	{
+		Frame pictures[ 2 ];
+		for( int i = 0; i < 2; ++i )
+		{
+			Rig rig;
+			rig.resolumeClock = true;
+			rig.clockOriginMs = kFarClockMs;
+			rig.repeats       = i == 0 ? 1 : 3;
+			if( !rig.begin( 320, 180 ) )
+				return 1;
+			rig.set( "Time Per Column", 0.0f );
+			rig.set( "Fill", static_cast< float >( kFillBuild ) );
+			for( int k = 0; k < 40; ++k )
+				if( !rig.frame( k, demoCard( 320, 180, k ) ) )
+					return 1;
+			pictures[ i ] = rig.read();
+		}
+
+		int differ = 0;
+		for( size_t j = 0; j < pictures[ 0 ].size(); j += 4 )
+			if( std::memcmp( &pictures[ 0 ][ j ], &pictures[ 1 ][ j ], 4 ) != 0 )
+				++differ;
+		std::printf( "   fastest film, drawn 3 times against once: %d of %d pixels differ\n", differ,
+		             320 * 180 );
+		check( differ == 0, "drawn three times or once, the same picture to the bit" );
+		repeatPixels = differ;
+	}
+
+	headline( "hostclock", "Resolume's clock against the declared one",
+	          std::to_string( worstColumns ) + " columns extra, " + std::to_string( worstStamps )
+	              + " of 320 differ; x3 vs x1: " + std::to_string( repeatPixels )
+	              + " px (exact)" );
+	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --overrun. A frame that owes more columns than the ring holds keeps the
+// NEWEST of them.
+//
+// At a short Sweep Length and a fast film one frame can owe more columns than
+// the ring has slots -- 20 a frame into 8 here. Writing them all would wrap
+// and leave the newest 8; the plugin writes only those, as an optimisation,
+// and an optimisation must not change the picture. So the reference is
+// writing every column, worked out here from the ring's rules alone, and the
+// flat fields are 40 and 200 so that every blend k/20 is an exact code. Once
+// is the exception, and asserted as one: it keeps the FIRST columns.
+//---------------------------------------------------------------------------
+int runOverrun()
+{
+	std::printf( "== overrun: a frame that owes more than a ring keeps the newest columns\n" );
+
+	constexpr int kLow = 40, kHigh = 200, kPerFrame = 20, kFrames = 6;
+	auto field = []( int f ) { return ( f % 2 ) ? kHigh : kLow; };
+
+	int worstOverall = 0;
+
+	struct Case
+	{
+		int fill;
+		int interpolate;
+		const char* label;
+	};
+	const Case cases[] = {
+		{ kFillScroll, kInterpolateLinear, "scroll, linear " },
+		{ kFillScroll, kInterpolateNearest, "scroll, nearest" },
+		{ kFillBuild, kInterpolateLinear, "build,  linear " },
+		{ kFillOnce, kInterpolateLinear, "once,   linear " },
+	};
+
+	for( const Case& c : cases )
+	{
+		Rig rig;
+		if( !rig.begin( 320, 180 ) )
+			return 1;
+		rig.set( "Sweep Length", 0.0f );//the shortest ring: 8 columns
+		rig.set( "Fill", static_cast< float >( c.fill ) );
+		rig.set( "Interpolate", static_cast< float >( c.interpolate ) );
+		rig.set( "Mix", 1.0f );
+		rig.plugin.SetColumnPeriodForTest( 1.0 / ( rig.fps * kPerFrame ) );
+
+		for( int k = 0; k < kFrames; ++k )
+			if( !rig.frame( k, flatFrame( 320, 180, field( k ), field( k ), field( k ) ) ) )
+				return 1;
+
+		const int L = rig.plugin.RingLengthForTest();
+
+		//The reference: every owed column written, in order. Frame f owes
+		//columns at blends k/20, k = 1..20, between field(f-1) and field(f).
+		std::vector< double > slotValue( static_cast< size_t >( L ), -1.0 );
+		std::vector< int > slotAge( static_cast< size_t >( L ), -1 );//write order, for Scroll
+		int head = 0, written = 0, serial = 0;
+		for( int f = 1; f < kFrames; ++f )
+		{
+			for( int k = 1; k <= kPerFrame; ++k )
+			{
+				if( c.fill == kFillOnce && written >= L )
+					break;
+				const double blend = static_cast< double >( k ) / kPerFrame;
+				const double was = field( f - 1 ), now = field( f );
+				slotValue[ head ] = c.interpolate == kInterpolateLinear ? was + blend * ( now - was )
+				                                                         : ( blend < 0.5 ? was : now );
+				slotAge[ head ] = serial++;
+				head            = ( head + 1 ) % L;
+				written         = std::min( L, written + 1 );
+			}
+		}
+
+		//What each displayed block should show. Scroll reads through the head,
+		//oldest at the left; Build and Once read the ring in place.
+		const Frame out = rig.read();
+		int worst = 0;
+		for( int b = 0; b < L; ++b )
+		{
+			const int slot = c.fill == kFillScroll ? ( b + head ) % L : b;
+			const int x    = static_cast< int >( ( b + 0.5 ) * 320.0 / L );
+			const int got  = rig.at( out, x, 90 )[ 1 ];
+			worst          = std::max( worst, std::abs( got - static_cast< int >( std::lround( slotValue[ slot ] ) ) ) );
+		}
+
+		std::printf( "   %s L=%d, %d owed a frame: head %d (reference %d), worst %d code value(s)\n",
+		             c.label, L, kPerFrame, rig.plugin.WritePosForTest(), head % L, worst );
+		check( rig.plugin.WritePosForTest() == head % L,
+		       std::string( c.label ) + ": the head is where writing every column leaves it" );
+		check( worst <= kCodeTolerance,
+		       std::string( c.label ) + ( c.fill == kFillOnce ? ": Once keeps the FIRST columns of the take"
+		                                                      : ": the strip holds the newest columns, to one code" ) );
+		worstOverall = std::max( worstOverall, worst );
+	}
+
+	headline( "overrun", "worst error against writing every column",
+	          std::to_string( worstOverall ) + " code values (tolerance "
+	              + std::to_string( kCodeTolerance ) + "), 20 owed into 8" );
+	return 0;
+}
+
+//---------------------------------------------------------------------------
 // --negative. The checks above can actually fail.
 //
 // A check that cannot fail is not a check. Each of these perturbs the model or
@@ -2726,8 +3236,15 @@ void usage()
 		"  --matched         at the film speed, the object's own proportions\n"
 		"  --reverse         the other way round comes out mirrored\n"
 		"  --sync            one whole sweep per bar, and per beat\n"
+		"  --slit            the slit reads the column it says it does\n"
 		"  --resize          a composition that changes resolution mid-take\n"
+		"  --construct       a constructor takes microseconds, the first in the process included\n"
+		"  --glstate         every draw hands the host's GL state back as it found it\n"
+		"  --hostclock       Resolume's clock -- ms, undeclared, every instant drawn 3 times --\n"
+		"                    gives the same strip as the declared one\n"
+		"  --overrun         a frame that owes more columns than the ring holds keeps the newest\n"
 		"  --negative        every check above can actually fail\n"
+		"  --repeat N        draw every frame N times with the same SetTime, as Resolume does\n"
 		"  --bench           time ProcessOpenGL at 720p, 1080p and 4K\n"
 		"\n"
 		"  --pipe            raw RGBA frames on stdin, raw RGBA frames on stdout (top row first)\n"
@@ -2782,6 +3299,10 @@ int main( int argc, char** argv )
 	bool wantNegative = false;
 	bool wantBench    = false;
 	bool wantPipe     = false;
+	bool wantConstruct = false;
+	bool wantGlState   = false;
+	bool wantHostClock = false;
+	bool wantOverrun   = false;
 
 	std::vector< std::string > settings;
 
@@ -2843,6 +3364,16 @@ int main( int argc, char** argv )
 			wantSlit = true;
 		else if( argument == "--negative" )
 			wantNegative = true;
+		else if( argument == "--construct" )
+			wantConstruct = true;
+		else if( argument == "--glstate" )
+			wantGlState = true;
+		else if( argument == "--hostclock" )
+			wantHostClock = true;
+		else if( argument == "--overrun" )
+			wantOverrun = true;
+		else if( argument == "--repeat" && hasNext )
+			g_repeat = std::atoi( argv[ ++i ] );
 		else if( argument == "--bench" )
 			wantBench = true;
 		else if( argument == "--pipe" )
@@ -2857,19 +3388,26 @@ int main( int argc, char** argv )
 		}
 	}
 
-	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 )
+	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 || g_repeat <= 0 )
 	{
-		std::fprintf( stderr, "size, frames and fps must all be positive\n" );
+		std::fprintf( stderr, "size, frames, fps and repeat must all be positive\n" );
 		return 2;
 	}
 
+	//Before anything else in the process constructs a Photofinish: the first
+	//constructor is the one that used to set up the log. No GL either.
+	if( wantConstruct )
+		runConstruct();
+
 	//No GL needed, so it is answered before a context is made -- which means
 	//it still works on a machine where creating one fails, and in CI.
-	if( wantSchedule && !wantStatic && !wantRing && !wantClock && !wantInterp && !wantWidth
-	    && !wantMatched && !wantReverse && !wantSync && !wantResize && !wantSlit
-	    && !wantNegative && !wantBench )
+	const bool anyGlCheck = wantStatic || wantRing || wantClock || wantInterp || wantWidth
+	                        || wantMatched || wantReverse || wantSync || wantResize || wantSlit
+	                        || wantNegative || wantGlState || wantHostClock || wantOverrun;
+	if( ( wantSchedule || wantConstruct ) && !anyGlCheck && !wantBench )
 	{
-		runSchedule();
+		if( wantSchedule )
+			runSchedule();
 		printSummary();
 		std::printf( "\n%s\n", g_failures == 0 ? "all checks passed" : "FAILURES above" );
 		return g_failures == 0 ? 0 : 1;
@@ -2900,9 +3438,7 @@ int main( int argc, char** argv )
 		return code;
 	};
 
-	const bool anyCheck = wantSchedule || wantStatic || wantRing || wantClock || wantInterp
-	                      || wantWidth || wantMatched || wantReverse || wantSync || wantResize
-	                      || wantSlit || wantNegative;
+	const bool anyCheck = wantSchedule || wantConstruct || anyGlCheck;
 
 	if( anyCheck )
 	{
@@ -2928,6 +3464,12 @@ int main( int argc, char** argv )
 			runSlit();
 		if( wantResize )
 			runResize();
+		if( wantGlState )
+			runGlState();
+		if( wantHostClock )
+			runHostClock();
+		if( wantOverrun )
+			runOverrun();
 		if( wantNegative )
 			runNegative();
 

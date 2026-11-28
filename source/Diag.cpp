@@ -7,6 +7,8 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
 #endif
 
 namespace photofinish::diag
@@ -55,6 +57,11 @@ std::string logDirectory()
 #endif
 }
 
+/// mkdir(2) one level at a time, not `std::system( "mkdir -p ..." )`. The shell
+/// version forked a process, which cost 4-7 ms here -- in the constructor, where it
+/// used to be called, that is the window Arena 7.29 deletes the SDK's prototype
+/// in (see init()) -- and it quoted the path into a command line, so a quote in
+/// $HOME broke it. A syscall has neither problem.
 void createDirectories( const std::string& path )
 {
 #if defined( _WIN32 )
@@ -67,8 +74,14 @@ void createDirectories( const std::string& path )
 	}
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	std::string partial;
+	for( size_t i = 0; i < path.size(); ++i )
+	{
+		partial += path[ i ];
+		if( path[ i ] == '/' && partial.size() > 1 )
+			(void)::mkdir( partial.c_str(), 0755 );
+	}
+	(void)::mkdir( path.c_str(), 0755 );
 #endif
 }
 

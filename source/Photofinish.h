@@ -103,6 +103,17 @@ public:
 	/// hands control back to the Time Per Column parameter.
 	void SetColumnPeriodForTest( double seconds );
 
+	/// Say what the REAL clock reads, in seconds, in place of steady_clock. A
+	/// negative value hands it back to steady_clock.
+	///
+	/// For the one path SetClockScaleForTest skips: a host that does not
+	/// declare its unit, which is every real one. The plugin decides the unit
+	/// by comparing the host's clock with the real one over several frames, and
+	/// a harness that renders a hundred frames in a few milliseconds has no
+	/// real clock worth comparing with -- so `pftest --hostclock` says what it
+	/// would have read, frame by frame and between repeat draws.
+	void SetWallClockForTest( double seconds );
+
 	/// The ring's shape and where its head is. Configuration facts the harness
 	/// prints and sizes its expectations from -- not the thing under test,
 	/// which is what comes out of the strip pass.
@@ -168,6 +179,11 @@ private:
 	/// there is enough evidence.
 	double NormalisedNow();
 
+	/// True when this draw is the instant before drawn again: Resolume draws
+	/// each instant for its preview, its output and a thumbnail, calling
+	/// SetTime with the same time before each. See ProcessOpenGL.
+	bool IsRepeatDraw();
+
 	ffglex::FFGLShader copyShader;
 	ffglex::FFGLShader slitShader;
 	ffglex::FFGLShader stripShader;
@@ -227,6 +243,11 @@ private:
 	int clockFrames     = 0;
 
 	double columnPeriodOverride = -1.0;///< the test hook; negative means off
+	double wallClockOverride    = -1.0;///< the test hook; negative means steady_clock
+
+	/// Draws in a row that repeated the instant before. Past kMaxRepeats the
+	/// host's clock has stopped rather than repeated, and every draw counts.
+	int repeatRun = 0;
 
 	/// What the host says the tempo is. Resolume calls SetBeatInfo
 	/// unconditionally and the SDK defaults to 120/0, but a host that never

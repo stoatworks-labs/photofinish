@@ -1,0 +1,154 @@
+{
+  "SW Photofinish": {
+    "uid": "PF01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0,
+        "drywet": true
+      },
+      {
+        "name": "Slit Position",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Slit Width",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Slit Angle",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Axis",
+        "type": "choice",
+        "options": [
+          "Horizontal",
+          "Vertical"
+        ],
+        "default": "Horizontal",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Direction",
+        "type": "choice",
+        "options": [
+          "Forward",
+          "Reverse"
+        ],
+        "default": "Forward",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Time Per Column",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3070000112056732
+      },
+      {
+        "name": "Sweep Length",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Sync",
+        "type": "choice",
+        "options": [
+          "Free",
+          "Beat",
+          "Bar"
+        ],
+        "default": "Free",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Interpolate",
+        "type": "choice",
+        "options": [
+          "Nearest",
+          "Linear"
+        ],
+        "default": "Linear",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 1.0
+      },
+      {
+        "name": "Fill",
+        "type": "choice",
+        "options": [
+          "Build",
+          "Once",
+          "Scroll"
+        ],
+        "default": "Scroll",
+        "values": [
+          0.0,
+          2.0,
+          1.0
+        ],
+        "default_value": 1.0
+      },
+      {
+        "name": "Background",
+        "type": "choice",
+        "options": [
+          "Black",
+          "Source",
+          "Transparent"
+        ],
+        "default": "Black",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Mix",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Freeze",
+        "type": "bool",
+        "default": false
+      }
+    ]
+  }
+}

@@ -78,6 +78,9 @@ public:
 	/// Clear to transparent black. The edge history needs this when the effect
 	/// is re-enabled or the source changes size, so the first stabilised frame
 	/// blends against nothing rather than against the last clip.
+	///
+	/// Hands back the framebuffer binding, the viewport AND the clear colour it
+	/// found: all three are the host's, and this runs mid-frame.
 	void Clear();
 
 	/// The colour texture, for binding as an input to a later pass.

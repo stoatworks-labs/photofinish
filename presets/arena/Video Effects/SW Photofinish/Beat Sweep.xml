@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Beat Sweep" uniqueId="PF01" className="SW Photofinish">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Photofinish" type="DryWetEffect" uniqueTypeId="PF01" uniqueId="8385304894227" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Photofinish" type="FFGLEffect" uniqueTypeId="PF01" uniqueId="5967200357999" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamRange name="Slit Width" T="DOUBLE" default="0" value="0.333">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Slit Angle" T="DOUBLE" default="0.5" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Sweep Length" T="DOUBLE" default="1" value="0.5">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Sync" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <ParamChoice name="Interpolate" T="FLOAT" default="1" value="0" storeChoices="0"/>
+        <ParamChoice name="Fill" T="FLOAT" default="1" value="0" storeChoices="0"/>
+        <ParamChoice name="Background" T="FLOAT" default="0" value="0" storeChoices="0"/>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="PF01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>
