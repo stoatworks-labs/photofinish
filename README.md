@@ -9,10 +9,12 @@
 > bitwise, at three rasters, and the same take rendered from t=0 and from 499,217,238 ms is
 > **bit-identical**. The slit reads the column it says it does, a slit one pixel out is caught,
 > and nine perturbations of the model, made on purpose, are shown to make those checks *fail*.
+> Resolume's own clock (milliseconds, the unit undeclared, every instant drawn three times)
+> gives the same strip, column for column, as a clock that says it is in seconds.
 > All thirteen controls are proven to change the picture, and the bundle registers,
-> instantiates and renders 120 frames in the fleet's `oxbow` host.
-> **It has never been loaded into Resolume on macOS.** The last step of proof is a screenshot
-> nobody has taken yet.
+> instantiates and renders 120 frames in the fleet's `oxbow` host. In Resolume Arena 7.29 on
+> macOS it loads and its six presets recall exactly, but there it has only been drawn on a still
+> picture: **the strip on moving video has been measured offline, never watched in Resolume.**
 
 A strip camera, as an effect for Resolume Arena and Avenue.
 
@@ -137,32 +139,74 @@ the source and time runs downwards, so the two axes swap roles: the static diago
 becomes a vertical streak, and the things that were moving draw diagonal traces whose slope
 is their speed.</sub>
 
+## Presets in Resolume's own menu
+
+Six presets in Resolume's own preset menu for the effect, the dropdown at the top of its panel:
+
+- **Finish Line:** the defaults. A one-pixel slit, about four columns a frame.
+- **Long Exposure:** a 16-pixel slit, so anything moving blurs along time.
+- **Strip Printer:** Build over the clip, so the seam marches across and prints over the
+  picture on its first pass.
+- **Beat Sweep:** one blocky, stepped sweep per beat across half the strip.
+- **Rolling Shutter:** a slanted slit, so moving things shear.
+- **Fast Film:** half a millisecond a column, a sweep about a second long.
+
+There's nothing to install. The first time Arena or Avenue loads Photofinish, it writes them into
+
+    ~/Documents/Resolume Arena/Presets/Video Effects/SW Photofinish/
+
+before Resolume reads that folder, so they're there on the first launch. Photofinish only replaces
+a preset it wrote and you haven't changed since: edit one and yours stays, delete one and it stays
+gone (delete the whole `SW Photofinish` folder to get them all back). Set the environment variable
+`STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
+The presets leave Slit Position, Axis, Direction, Mix, Freeze and Arena's own Opacity alone,
+because those depend on your footage and your show. Every preset that sets Time Per Column also
+sets Sync to Free, since Beat and Bar ignore it; Beat Sweep leaves Time Per Column as it is. A
+preset that changes Sweep Length clears the strip, as moving it by hand does. None of them uses
+Fill = Once, which fills the strip once and holds it.
+
 ## Status
 
-**v0.1.0 (built 2026-09-22), released 2026-09-23, and still early days.**
+**v0.1.1 (built 2026-11-28), after v0.1.0 (released 2026-09-23), and still early days.**
 
 User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md), also at https://stoatworks-labs.com/software/photofinish/guide/
 
-- **It has never been loaded into Resolume on macOS**, and isn't installed anywhere on a Mac.
-  Everything here was compiled, rendered and measured offline against the real plugin class
-  in a headless GL context, plus one load in the fleet's own [oxbow](https://github.com/stoatworks-labs/oxbow)
-  host, which confirms it registers, instantiates and renders as `SW Photofinish` / `PF01`
-  / effect.
-- On Windows it has: a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 8 of 9. It loads from Extra Effects, registers as `SW Photofinish` / `PF01` / effect, all 19 host parameters (Arena's Opacity plus these 18) match the declaration in name, order, type, range and default, it renders, and Arena's log stays clean. 9 of the 14 controls the gate probes moved the picture; **Time Per Column, Interpolate, Fill, Background and Freeze read as dead**, because the gate feeds an effect a still picture, and a strip camera pointed at a still picture writes the same column every time, so every setting of a time control produces the same streaks. That's a blind spot in the gate: `tools/sweep.py` proves all thirteen live against the moving test card. It says nothing about speed or a real GPU.
-- 99 assertions across twelve check suites, all passing (`tools/verify.sh`, ~15 s). Every
+- **On macOS, v0.1.1 has been in Resolume**: a local build in Arena 7.29 on an Apple M4 Max,
+  driven through Arena's REST API. All six presets are listed and recall exactly. There it was
+  drawn on a still test card only, so **the strip on moving video has never been watched in
+  Resolume**: that, and everything else here, was compiled, rendered and measured offline
+  against the real plugin class in a headless GL context, plus one load in the fleet's own
+  [oxbow](https://github.com/stoatworks-labs/oxbow) host, which confirms it registers,
+  instantiates and renders as `SW Photofinish` / `PF01` / effect.
+- **On Windows**, for v0.1.1: WINDOWS_PENDING For v0.1.0: a CI build of the v0.1.0 source went through the fleet's Arena gate on 2026-09-23 (Resolume Arena 7.27.1 on win-lab, Mesa llvmpipe, no GPU) and passed 8 of 9. It loads from Extra Effects, registers as `SW Photofinish` / `PF01` / effect, all 19 host parameters (Arena's Opacity plus these 18) match the declaration in name, order, type, range and default, it renders, and Arena's log stays clean. 9 of the 14 controls the gate probes moved the picture; **Time Per Column, Interpolate, Fill, Background and Freeze read as dead**, because the gate feeds an effect a still picture, and a strip camera pointed at a still picture writes the same column every time, so every setting of a time control produces the same streaks. That's a blind spot in the gate: `tools/sweep.py` proves all thirteen live against the moving test card. It says nothing about speed or a real GPU.
+- 120 assertions across sixteen check suites, all passing, then all of them again with every
+  frame drawn three times, as Resolume draws it (`tools/verify.sh`, ~15 s). Every
   tolerance is derived from a lattice (one column, one row, one source frame, one 8-bit
   code value) rather than fitted to a rendered number, and nine negative controls prove
-  the checks can fail. The audit of every one of them is in `AGENTS.md`.
+  the checks can fail. The four checks added in v0.1.1 (the constructor's cost, the host's
+  GL state, Resolume's clock and a frame that owes more than a whole strip) each fail on
+  v0.1.0's code. The audit of every one of them is in `AGENTS.md`.
+- **Resolume's clock is driven offline.** `pftest --hostclock` sends what Resolume was
+  measured sending (milliseconds, 499,217,238 ms in, the unit never declared, every instant
+  drawn three times with the real clock moving between draws) and requires the same strip as
+  the declared clock, column for column. On v0.1.0's code it wrote 163 columns where there
+  should be 149: the frozen band v0.1.0 wrote a moment after the effect was added.
 - Measured on macOS (Apple Silicon) only: **0.17 ms/frame at 720p, 0.27 at 1080p, 0.96 at
   4K**, and 0.20 / 0.29 / 1.03 at the fastest column rate, which is thirty-three one-pixel
-  draws a frame instead of four. The render cost has never been measured anywhere else,
-  and the universal build has never run on an Intel Mac.
+  draws a frame instead of four. Resolume draws each instant two or three times; a repeat
+  draw takes no columns and skips the picture copy, so three draws a frame at 4K cost about
+  1.1 ms (`pftest --bench --repeat 3`), down from about 1.45 ms in v0.1.0. The render cost
+  has never been measured anywhere else, and the universal build has never run on an Intel Mac.
 - **The checks have run on a second rasteriser.** GitHub's macOS runner has no GPU, so CI
-  (`.github/workflows/ci.yml`) runs every check through ctest (`--schedule`, `--static`,
-  `--ring`, `--clock`, `--interp`, `--width`, `--matched`, `--reverse`, `--sync`, `--slit`,
-  `--resize` and `--negative`) and the control sweep (`tools/sweep.py` at 160×90) on
-  Apple's software renderer, and all of it passed. The Windows x64 DLL has been compiled
-  with MSVC on GitHub, by `ci.yml` and by `release.yml`.
+  (`.github/workflows/ci.yml`) runs every check through ctest and the control sweep
+  (`tools/sweep.py` at 160×90) on Apple's software renderer. For v0.1.0 that was twelve
+  checks (`--schedule`, `--static`, `--ring`, `--clock`, `--interp`, `--width`, `--matched`,
+  `--reverse`, `--sync`, `--slit`, `--resize` and `--negative`), and all of it passed.
+  ctest now has fifteen, adding `--glstate`, `--hostclock` and `--overrun`; `--construct`
+  is left out on purpose, because a timing on a shared runner can be wrong for reasons that
+  have nothing to do with the plugin. The Windows x64 DLL has been compiled with MSVC on
+  GitHub, by `ci.yml` and by `release.yml`.
 - **Sync sets a rate, not a phase.** One sweep takes one bar, but the sweep isn't aligned
   to the bar *line*: locking the write head to the host's bar phase would make it jump on
   a tempo change or a scrub, which tears the strip. That's the obvious v0.2.
@@ -170,7 +214,8 @@ User guide: [docs/USER-GUIDE.md](docs/USER-GUIDE.md), also at https://stoatworks
   has a hard limit: anything crossing the slit in less than one host frame was never
   over the slit in a frame the plugin was given, and no interpolation gets it back. FFGL has
   no way to ask for a frame it wasn't handed.
-- No factory presets. No OpenFX port, which 0.1.0 didn't need.
+- No OpenFX port, which 0.1.0 didn't need. The presets are Resolume's own (see above); there
+  is no preset control inside the plugin.
 - The [browser demo](https://photofinish-demo.stoatworks-labs.com) runs the plugin's own
   copy, slit and strip shaders ported to WebGL2, and `demo/tools/check_shaders.py` holds
   that GLSL character-for-character against `source/Shaders.cpp`. But the column clock
@@ -211,7 +256,10 @@ The offline harness renders the real plugin class without a window and measures 
     ./build/pftest --schedule                                       # when a column is taken; no GL at all
     ./build/pftest --static --ring --clock                          # three bitwise claims
     ./build/pftest --width --matched --reverse --sync --slit         # the closed forms
+    ./build/pftest --construct                                      # a constructor takes microseconds; run it first
+    ./build/pftest --glstate --hostclock --overrun                  # the host: GL state, Resolume's clock, a full ring
     ./build/pftest --negative                                       # those checks, perturbed, must fail
+    ./build/pftest --ring --clock --repeat 3                        # any check, each frame drawn three times
     ./build/pftest --bench --frames 200                             # 720p through 4K
     python3 tools/sweep.py                                          # no control is silently dead
     tools/verify.sh                                                 # all of it, on a fresh universal build
@@ -229,8 +277,9 @@ Photofinish writes a plain-text log every time it runs:
 
 It records the build, the GL driver, any shader that wouldn't compile, what unit the host's
 clock turned out to be in, and the ring's shape whenever it's rebuilt. The last two are
-invisible from the picture and both change what every column means. If you're filing a bug,
-it's the most useful thing you can attach.
+invisible from the picture and both change what every column means. In Resolume it also
+records what it did with its presets, whenever it writes or updates any. If you're filing a
+bug, it's the most useful thing you can attach.
 
 <!-- attributions:start -->
 This project is built on other people's work — see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).

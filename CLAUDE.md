@@ -19,20 +19,27 @@ that mentions time.
 
 ## Verify
 - Everything: `tools/verify.sh` (fresh **universal** Release build + every
-  check + the sweep + plist, codesign and oxbow, ~15 s)
-- Every check in one process: `./build/pftest --schedule --static --ring --clock
-  --interp --width --matched --reverse --sync --slit --resize --negative`
-- Or through ctest, one per check: `ctest --test-dir build --output-on-failure`
+  check, then every check again with each frame drawn three times + the sweep
+  + plist, codesign, oxbow and the Arena presets' XML, ~15 s)
+- Every check in one process (`--construct` first: it must be the first
+  Photofinish the process builds): `./build/pftest --construct --schedule
+  --static --ring --clock --interp --width --matched --reverse --sync --slit
+  --resize --glstate --hostclock --overrun --negative`
+- Any of them with each frame drawn N times, as Resolume does: add `--repeat 3`
+- Or through ctest, one per check (fifteen; `--construct` is left out on
+  purpose, a timing check on a shared runner): `ctest --test-dir build --output-on-failure`
 - No dead controls: `python3 tools/sweep.py` (`--size WxH`, `--frames N`)
 - The cost: `./build/pftest --bench --frames 200`, and at the fastest column
-  rate: `--set "Time Per Column=0"`
+  rate: `--set "Time Per Column=0"`; three draws a frame, as in Resolume:
+  `--repeat 3`
 - The browser demo still runs the plugin's GLSL: `python3 demo/tools/check_shaders.py`
 
 Each check, one line each:
 
 | | what it proves |
 |---|---|
-| `--schedule` | when a column is taken. **No GL at all** — the one check a machine with no context can still run |
+| `--construct` | a constructor takes microseconds, the first in the process included. **No GL**; must run first; not in ctest |
+| `--schedule` | when a column is taken. **No GL at all** — with `--construct`, one of the two checks a machine with no context can still run |
 | `--static` | a still picture is exact horizontal streaks. **Bitwise** |
 | `--ring` | the strip holds the last min(N, L) columns, in order. **Bitwise** |
 | `--clock` | the same take from t=0 and from 499,217,238 ms. **Bitwise** |
@@ -43,7 +50,11 @@ Each check, one line each:
 | `--sync` | one whole sweep per bar, and per beat |
 | `--slit` | the slit reads the column it says it does — the only check that measures **space** rather than time |
 | `--resize` | a composition that changes resolution mid-take does not leak a freshly-cleared frame copy into the ring |
-| `--negative` | every check above, perturbed, asserted to **fail** |
+| `--glstate` | InitGL and every draw hand the host's GL state back as found (clear colour, viewport, pixel-store alignments, FFGL's default bindings) |
+| `--hostclock` | Resolume's clock (milliseconds, unit **not** declared, 499,217,238 ms in, each instant drawn three times) gives the declared clock's strip: same column count, same columns, x3 = x1 **bitwise** |
+| `--overrun` | a frame owing more columns than the ring holds keeps the **newest** (Once keeps the first) |
+| `--negative` | the original nine perturbations, asserted to **fail**. `--construct`, `--glstate`, `--hostclock` and `--overrun` have none; each was shown to fail on v0.1.0's code instead |
+| `--repeat N` | not a check: draws every frame N times with the same SetTime, under any check, `--out`, `--pipe` or `--bench` |
 
 ## Notes
 - **Nothing is warped, blurred or time-displaced on purpose.** One column is
@@ -57,6 +68,26 @@ Each check, one line each:
 - **`n = floor( x + kColumnSnap )`, and the snap is 1e-6 of a column.** Sized
   against the clock's *origin*, not against a frame period. 1e-9 fails
   `--clock`. See `Strip.h`.
+- **A draw is not a frame.** Resolume draws each instant two or three times
+  (preview, output, thumbnail) with the same SetTime. `IsRepeatDraw()` calls
+  a step under `kRepeatSeconds` (0.5 ms of host time) a repeat, up to
+  `kMaxRepeats` (8) in a row, after which the clock has stopped and draws count
+  again. A repeat takes no columns, moves neither the clock nor the unit vote,
+  and skips the picture copy. `--hostclock` and `--repeat 3` are the guards.
+- **Settling the clock unit switches clocks.** Until it is settled the film
+  runs on the real clock since the first draw; after, on the host's. On the
+  frame it settles, the last frame's time is restated on the host's clock, or
+  that frame's step spans two unrelated clocks and `kMaxFrameDelta` turns it
+  into a quarter-second of columns (about 60 at the default film speed).
+- **The whole-ring cap skips the EARLIEST owed columns.** Writing them all
+  would leave the newest in the ring, so those are the ones to write; Once is
+  the exception and keeps the first. `--overrun` is the guard.
+- **The constructor must take microseconds.** Arena 7.29 deletes the SDK's
+  prototype on another thread while a slow constructor runs, so the log is
+  opened in `InitGL`, with mkdir(2) rather than a shell. `--construct`.
+- **`PassBuffer::Clear()` hands back the clear colour** as well as the
+  framebuffer and viewport: it runs mid-frame on every frame that allocates.
+  `--glstate`.
 - **The ring is `GL_NEAREST` and the strip pass uses `texelFetch`.** A column
   is one instant; a filtered read between two of them is a picture of a moment
   nobody sampled.
@@ -97,7 +128,20 @@ Each check, one line each:
   by the website's `build_guides.py`.
 - Test hooks: `SetClockScaleForTest( 1.0 )` declares seconds;
   `SetColumnPeriodForTest( s )` sets an exact column period, which a geometric
-  slider cannot land on.
+  slider cannot land on; `SetWallClockForTest( s )` says what the real clock
+  reads (negative hands it back to steady_clock), so `--hostclock` can drive
+  the unit vote a real host puts the plugin through.
+- Arena presets (six, in Resolume's own preset menu): edit `presets/arena.json`,
+  then `arena_presets.py build .` (the fleet kit in
+  stoatworks-backend/resolume-presets) to regenerate the committed
+  `presets/arena/**.xml`, then build: each XML is a `CMAKE_CONFIGURE_DEPENDS`,
+  so CMake reconfigures and `cmake/ArenaPresets.cmake` compiles them in.
+  `presets/arena-schema.json` is harvested from a running Arena by
+  `arena_presets.py harvest`. verify.sh's "Arena presets" step checks the XML
+  is current (it skips without the kit). `source/ArenaPresets.*` and
+  `cmake/ArenaPresets.cmake` are vendored (MIT): fix them in the kit and re-run
+  its `sync.sh`, never here. The installer runs at the end of the constructor,
+  once per process, and does nothing outside Arena and Avenue.
 
 ## Released
 - Public at github.com/stoatworks-labs/photofinish (created 2026-09-23),
@@ -105,14 +149,23 @@ Each check, one line each:
   beta, with a guide) and in stoatworks-backend (sync-about TARGETS,
   names.json, visibility.json, derived.json).
 - CI (`ci.yml`) has run on GitHub's GPU-less macOS runner, i.e. Apple's
-  software renderer: every ctest check (`--schedule` through `--negative`) and
-  `tools/sweep.py --size 160x90 --frames 24` passed there. The Windows x64 DLL
-  has been compiled with MSVC by `ci.yml` and `release.yml`. The Windows
-  Arena result is recorded in README Status and AGENTS.md.
+  software renderer: every v0.1.0 ctest check (the twelve, `--schedule`
+  through `--negative`) and `tools/sweep.py --size 160x90 --frames 24` passed
+  there. The Windows x64 DLL has been compiled with MSVC by `ci.yml` and
+  `release.yml`. The Windows Arena result is recorded in README Status and
+  AGENTS.md.
+- v0.1.1 (built 2026-11-28): the clock-switch burst, repeat draws, the
+  whole-ring cap, the clear colour, the constructor's shell, and six
+  Arena-native presets. On macOS, a local build in Arena 7.29 (Apple M4 Max),
+  driven through its REST API: all six presets listed and recalled exactly,
+  drawn on a still test card; `tools/verify.sh` passes. Windows:
+  WINDOWS_PENDING
 
 ## Not done yet
-- Not yet loaded into Resolume on macOS, and not installed anywhere.
-- No factory presets, no bar-line lock, no OpenFX port.
+- Never watched in Resolume on moving video: in Arena the presets were drawn
+  on a still test card, and moving video is checked only in `pftest`. Not
+  tried in a show.
+- No bar-line lock, no OpenFX port.
 - The universal build has never run on an Intel Mac; render cost is measured
   on macOS (Apple Silicon) only.
 
@@ -140,3 +193,9 @@ It records the build, the GL driver, which shader failed to compile if one
 did, what unit the host's clock turned out to be in, and the ring's shape every
 time it is rebuilt. The last two are invisible from the picture and both change
 what every column means.
+
+The log is opened by the first `InitGL`, not at load: a constructor must take
+microseconds (`--construct`), and the folder is made with mkdir(2), one level
+at a time. In Resolume the preset installer's one line ("arena presets: ...",
+written only when it installs or updates something, or is switched off) can
+open it earlier, from the first constructor.

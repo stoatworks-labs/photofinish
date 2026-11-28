@@ -640,8 +640,9 @@ const demo = mountDemo({
 
   sources: ['spot', 'scene', 'alpha', 'grid', 'bars', 'detail'],
 
-  // The plugin ships no factory presets, so these are the page's own —
-  // expressed entirely in the plugin's parameters and reachable with the sliders.
+  // The page's own presets, not the plugin's: its Arena presets live in
+  // presets/arena.json and are Resolume's. These are expressed entirely in the
+  // plugin's parameters and reachable with the sliders.
   presets: {
     'Strip printer (Build, over the clip)': { fill: slotOf('fill', 0), background: slotOf('background', 1) },
     'One column per frame (at 60 fps)': { timePerColumn: 0.5076 },

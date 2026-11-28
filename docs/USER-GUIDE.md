@@ -17,18 +17,20 @@ film speed, so both keep their true size. The orange one was travelling right an
 mirrored. The thin blue lines are one bar crossing at three times the film speed, so each crossing
 is a third as wide. Everything that stood still is a flat streak.*
 
-> **Before you rely on this:** this is **v0.1.0**, and it's still early days. The behaviour is
+> **Before you rely on this:** this is **v0.1.1**, and it's still early days. The behaviour is
 > measured against its closed form rather than asserted. A moving object's rendered width matches
 > `b·c/v` to within 0.016 of a column, and an object crossing at the film speed comes out at its
 > own width to within 0.031 of a column at two different resolutions. A still picture renders as
 > bit-for-bit constant streaks, and the same take started at t = 0 and at 499,217,238 ms (about
 > 5.8 days into a session) comes out bit-identical. All 13 controls are confirmed to change the
-> picture, and the bundle registers, instantiates and renders in the fleet's own test host. But it
-> has **never been loaded into Resolume on macOS**, so how the controls present in a real
-> inspector is untested. On Windows, a build of v0.1.0 loads, registers and renders in Resolume
-> Arena 7.27.1, with every control matching what the plugin declares, but on software rendering,
-> so that says nothing about a GPU. **Try it on a spare layer first**, and please tell me about
-> anything that misbehaves.
+> picture, and the bundle registers, instantiates and renders in the fleet's own test host. On
+> macOS, v0.1.1 has been loaded into Resolume Arena 7.29, where its six presets are listed and
+> recall exactly, but it was only drawn there on a still test card: **the strip on moving video
+> has never been watched in Resolume**, and how the controls feel under a hand is untested.
+> WINDOWS_PENDING Before that, on Windows, a build of v0.1.0 loaded, registered and rendered in
+> Resolume Arena 7.27.1, with every control matching what the plugin declares, but on software
+> rendering, so that says nothing about a GPU. **Try it on a spare layer first**, and please tell
+> me about anything that misbehaves.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
 
@@ -213,6 +215,42 @@ is, whatever the Fill mode. Turn it off and the film carries on from where it st
 
 ---
 
+## Presets
+
+Photofinish puts six presets in **Resolume's own preset menu** for the effect, the dropdown at the
+top of its panel:
+
+| Preset | What it is |
+|---|---|
+| **Finish Line** | The defaults. A one-pixel slit, about four columns a frame. |
+| **Long Exposure** | A 16-pixel slit, so anything moving blurs along time. |
+| **Strip Printer** | Build over the clip, so the seam marches across and prints over the picture on its first pass. |
+| **Beat Sweep** | One blocky, stepped sweep per beat across half the strip. |
+| **Rolling Shutter** | A slanted slit, so moving things shear. |
+| **Fast Film** | Half a millisecond a column, a sweep about a second long. |
+
+There's nothing to install. Photofinish writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Photofinish/` the first time Resolume loads it,
+before Resolume reads that folder, so they're there on the first launch.
+
+They're ordinary Resolume presets. Photofinish only ever replaces one it wrote and you haven't
+touched: edit one and your version stays, delete one and it stays gone. Delete the whole
+`SW Photofinish` folder to get them all back. To stop Photofinish writing anything there, set the
+environment variable `STOATWORKS_ARENA_PRESETS=off`.
+
+What a preset leaves alone:
+
+- **Slit Position, Axis, Direction, Mix, Freeze** and Arena's own **Opacity**. Those depend on
+  your footage and your show, so they stay as you set them.
+- **Time Per Column, on Beat Sweep.** Under Beat the film speed comes from the tempo, so it
+  leaves your own setting for when you go back to Free. Every other preset sets Sync to Free,
+  because a Time Per Column under Beat or Bar would be ignored.
+
+A preset that changes **Sweep Length** clears the strip, as moving it by hand does. None of them
+uses Fill = Once.
+
+---
+
 ## How it works
 
 There's one relation underneath everything. An object `b` pixels wide, crossing the slit at `v`
@@ -249,6 +287,10 @@ Measured on macOS, Apple Silicon only:
 The fastest film speed takes 33 columns a frame instead of four, and the cost barely moves: a column
 is one pixel wide, so the frame is dominated by copying the picture in and laying the strip out.
 
+Resolume draws each moment two or three times, for the preview, the output and the thumbnails.
+Only the first draw takes columns; the others show the strip again and skip copying the picture,
+so three draws a frame at 4K cost about 1.1 ms.
+
 Video memory is two picture-sized frame copies plus the ring, which at the full Sweep Length is
 another picture's worth: about 25 MB at 1080p and about 100 MB at 4K, all at 8 bits per channel.
 Shorter Sweep Lengths make the ring smaller.
@@ -257,19 +299,23 @@ Shorter Sweep Lengths make the ring smaller.
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS.** Everything above was measured offline against the real
-  plugin, plus one load in the fleet's own test host. How the three groups read in Arena's
-  inspector, and whether Sweep Length clearing the strip mid-drag feels acceptable under a hand, is
-  untested.
-- **The host's clock unit is assumed, not observed.** The plugin works out whether Resolume is
-  sending seconds or milliseconds by watching the first few frames. That path hasn't been seen
-  running in a real host. If the strip races across far too fast or barely moves, this is the first
-  suspect, and the log says which unit it settled on.
+- **Never watched on moving video in Resolume.** On macOS it has been loaded into Arena 7.29, where
+  the six presets list and recall exactly, but only on a still test card. Everything else above
+  was measured offline against the real plugin, plus one load in the fleet's own test host. How the
+  three groups read in Arena's inspector, and whether Sweep Length clearing the strip mid-drag
+  feels acceptable under a hand, is untested.
+- **The host's clock unit is checked offline, not watched.** The plugin works out whether Resolume
+  is sending seconds or milliseconds by watching the first few frames. That path is now checked
+  offline against what Resolume was measured sending (milliseconds, days into a session, each
+  moment drawn three times), but it hasn't been watched running in a real host on moving video. If
+  the strip races across far too fast or barely moves, this is the first suspect, and the log says
+  which unit it settled on.
 - **Sync has never seen a real tempo** and doesn't align to the bar line. See **Sync** above.
 - **Nothing faster than a frame can be recovered.** FFGL gives a plugin the frames the host sends
   and no way to ask for others.
 - **Slit Angle is 45° only on a square picture.**
-- **No factory presets** and no OpenFX version.
+- **No OpenFX version.** The presets are Resolume's own (see **Presets**); there's no preset control
+  inside the effect.
 - **There's a browser demo** at [photofinish-demo.stoatworks-labs.com](https://photofinish-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin: the shaders run in WebGL2 and any CPU
   half is rewritten in JavaScript. The page lists what it doesn't reproduce.
@@ -285,7 +331,7 @@ Shorter Sweep Lengths make the ring smaller.
 | Only streaks | Nothing is moving under the slit. Move **Slit Position**, or try **Axis** Vertical. |
 | Everything squashed into slivers | The subject is faster than the film. Shorten **Time Per Column**. |
 | Everything stretched into smears | The subject is slower than the film. Lengthen **Time Per Column**. |
-| The strip keeps going blank | **Sweep Length** or **Axis** was moved, or the composition changed resolution. |
+| The strip keeps going blank | **Sweep Length** or **Axis** was moved, or the composition changed resolution. A preset that changes Sweep Length does it too. |
 | It stopped | **Freeze** is on, or **Fill** is on Once and the strip is full. |
 | The subject is back to front | Flip **Direction**. |
 
@@ -302,7 +348,8 @@ Windows  %LOCALAPPDATA%\photofinish\logs\photofinish.YYYY-MM-DD.log
 
 It records the build, the GL driver, which shader failed to compile if one did, which clock unit
 the host turned out to be sending, and the ring's shape every time it's rebuilt. The last two are
-invisible from the picture, and both change what every column means.
+invisible from the picture, and both change what every column means. In Resolume it also notes
+what it did with its presets whenever it writes or updates any.
 
 ---
 

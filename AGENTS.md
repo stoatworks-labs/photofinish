@@ -5,7 +5,9 @@ clip the way a photo-finish camera photographs a race — one column of sensor,
 with the film moving past it. C++17 + GLSL 4.10, CMake, universal macOS
 `.bundle` and a Windows `.dll`. MIT. Public at
 `github.com/stoatworks-labs/photofinish` since 2026-09-23, released at v0.1.0
-on 2026-09-23. User guide: `docs/USER-GUIDE.md` (the only copy anyone edits),
+on 2026-09-23; v0.1.1 (built 2026-11-28) fixes what Resolume's own clock and
+its repeat draws did to the strip and adds six presets in Resolume's own menu.
+User guide: `docs/USER-GUIDE.md` (the only copy anyone edits),
 rendered to `docs/USER-GUIDE.pdf` and to
 https://stoatworks-labs.com/software/photofinish/guide/ by the website's
 `build_guides.py`.
@@ -179,11 +181,83 @@ and does not drive `SetTime`, so its "lit pixels: 0.3%" is the plugin being a
 clock, not the plugin being broken.
 
 **The harness declares the clock's UNIT rather than letting the plugin infer
-it.** `SetClockScaleForTest( 1.0 )` says "seconds" outright. An absolute time
-handed over in a single frame is genuinely ambiguous, and an implicit unit is
-what let the milliseconds-or-seconds bug through elsewhere in the fleet. The
-inference path (votes over several frames against a steady clock) still exists
-for real hosts and is what a host that sends milliseconds needs.
+it** — everywhere but `--hostclock`. `SetClockScaleForTest( 1.0 )` says
+"seconds" outright. An absolute time handed over in a single frame is genuinely
+ambiguous, and an implicit unit is what let the milliseconds-or-seconds bug
+through elsewhere in the fleet. The inference path (votes over several frames
+against a steady clock) is what a real host puts the plugin through, and since
+v0.1.1 `--hostclock` drives it: Resolume's milliseconds, undeclared, from
+499,217,238 ms, each instant drawn three times, with `SetWallClockForTest`
+saying what the real clock reads at every draw, because a harness that renders
+a hundred frames in a few milliseconds has no real clock worth voting against.
+
+**Settling the clock unit SWITCHES CLOCKS, so restate the previous frame's time
+on the new one.** Until the vote settles, `NormalisedNow()` answers on the real
+clock since the first draw, a fraction of a second; from the frame it settles,
+on the host's, which in Resolume is days. `ProcessOpenGL` takes the difference
+from the last frame's answer, so on that one frame the step was the gap between
+two unrelated clocks, clamped by `kMaxFrameDelta` to a quarter of a second of
+columns: about sixty at the default film speed, every one a blend of the same
+two pictures, a frozen band scrolling across the strip a moment after the
+effect is added. The fix restates `lastNow` as the previous raw time times the
+new scale, so the settling frame's step is the host's own. On v0.1.0's code
+`--hostclock` counted 163 columns where the declared clock writes 149.
+
+**A draw is not a frame, and the unit vote must measure real time between
+FRAMES.** Resolume draws each instant for its preview, its output and a
+thumbnail, with the same `SetTime` before each (measured in Arena 7.29 across
+the fleet). On the host's clock a repeat asks for no columns anyway. What it
+broke was the first few frames, while the vote is undecided and the real clock
+runs the film: the real clock moves between a preview draw and an output draw,
+so every repeat took columns of its own (copies of one instant), and every
+repeat moved the vote's real-time reference into the middle of the frame.
+`IsRepeatDraw()` calls a host-time step under `kRepeatSeconds` (0.5 ms, i.e.
+2000 fps) a repeat, measured on the host's raw numbers so it works before the
+unit is decided; a repeat moves neither the clock, nor the vote, nor `lastNow`,
+copies no picture and takes no column. After `kMaxRepeats` (8) in a row the
+host's clock has stopped rather than repeated and every draw counts again,
+which for a host that never moves its clock means the real clock, as before.
+
+**The whole-ring cap must skip the EARLIEST owed columns.** At a short Sweep
+Length and a fast film one frame can owe more columns than the ring holds.
+Writing all of them would wrap and leave the newest `ringLength`; v0.1.0 capped
+the count and wrote the first `ringLength` instead, the oldest instants of the
+frame, so the strip showed the previous frame (under Nearest, all of it) and on
+Build the seam stood still. The cap now advances `writePos` and `filled` past
+the skipped columns and writes the last `ringLength`, with `blendAt( first + i )`
+so each keeps its own instant. **Once is the exception**: it keeps the first
+columns of the take, so there the earliest really are the ones to write.
+`--overrun` checks it against writing every column, worked out from the ring's
+rules alone. The browser demo carries the same change.
+
+**A constructor must take microseconds.** Arena constructs every plugin at its
+startup scan, and Arena 7.29 builds a new instance on one thread while it
+deinitialises the plugin on another; the SDK re-reads its prototype after the
+constructor returns, and a slow constructor is the window that prototype is
+deleted in (16 ms crashed Arena on every preset load in a sibling plugin).
+v0.1.0 set up its log in the constructor with a shelled `mkdir -p`, 4 to 7 ms,
+which also broke on a quote in `$HOME`. The log is now opened by `InitGL`, and
+the folder made with mkdir(2) one level at a time. `--construct` times fifty
+constructors, the first in the process reported on its own because only the
+first ever did the work; it has to be the first Photofinish the process builds,
+and it stays out of ctest because a timing on a shared runner can be wrong for
+reasons that are not the plugin's.
+
+**`PassBuffer::Clear()` changes the clear colour, and the clear colour is the
+host's.** It runs inside `ProcessOpenGL` on every frame that allocates or
+empties a buffer: the first, and any change of Sweep Length, Axis or size. It
+already handed back the framebuffer and the viewport; v0.1.0 left the clear
+colour at transparent black, so the host's next `glClear` went black on exactly
+those frames. `--glstate` sets distinctive host values (clear colour, viewport,
+pack and unpack alignment) and FFGL's defaults (every binding 0, unit 0 active,
+blending off) before `InitGL` and every draw, and counts every way they come
+back changed.
+
+**macOS's `/usr/bin/make` (GNU Make 3.81) compares timestamps to the second.**
+Proving a new check fails on the old code means swapping an old source in and
+the new one back; done inside the same second, make keeps the stale object and
+the "old" run is the new code. Delete the `.o` or `touch` the source after each
+swap.
 
 **`SetColumnPeriodForTest` exists because a geometric slider cannot land on a
 frame period.** Every closed-form check is written at an exact ratio of columns
@@ -200,6 +274,8 @@ control is still what `tools/sweep.py` exercises.
     source/PassBuffer.*  FFGLFBO with the leak fixed (copied from tinsel)
     source/Photofinish.* the plugin: parameters, buffers, the passes
     source/Diag.*        a log file, for the shader that will not compile
+    source/ArenaPresets.* writes the presets into Resolume's folder (vendored)
+    presets/             Resolume's own presets: arena.json and the XML built from it
     tools/pftest/        the offline harness
     tools/sweep.py       no control is silently dead
     tools/verify.sh      all of it
@@ -299,13 +375,14 @@ space, which is 45° *on screen* only on a square picture. That is stated rather
 than corrected, because correcting it would make the control mean a different
 number of pixels on every clip.
 
-**There are no factory presets.** Every other effect in the fleet has them, and
-they bring the whole host-echo mechanism with them (`hostValues[]`,
-`seedHostValues`, the three-way "who is writing this parameter" test — see
-tinsel's AGENTS.md). Thirteen controls of which four are the whole effect did
-not justify it for 0.1.0, and the round this plugin was built in was about the
-verification pass rather than the surface. It is the obvious v0.2 alongside the
-bar-line lock.
+**The presets are Resolume's own, not a Preset control inside the plugin.** An
+in-plugin preset dropdown brings the whole host-echo mechanism with it
+(`hostValues[]`, `seedHostValues`, the three-way "who is writing this
+parameter" test — see tinsel's AGENTS.md), and thirteen controls of which four
+are the whole effect did not justify that for 0.1.0. Since v0.1.1 the plugin
+ships six presets in Resolume's own preset menu instead, which need none of
+it: they are ordinary Resolume preset files that set the plugin's parameters
+by name. See *Arena-native presets* below.
 
 **No OpenFX port.** Not required for 0.1.0. (The browser demo exists; see *The
 browser demo* below.) The OFX port is
@@ -353,8 +430,17 @@ comfortably inside it.
 | `--sync` | one whole sweep per bar, and per beat | **Exact**: full one frame after a bar, not full one frame before | Yes | **Run at two ring lengths** (320 and 1024), so the derived column period is a different number each time |
 | `--slit` | the slit reads the column it says it does: on the band 255, one band-width off 0, **bitwise**, on both axes; a leaned slit crosses the band at the row the geometry names; `N` taps over a one-pixel line give exactly `1/N` of full scale | **Zero** on position (a band is 255 and everything else is 0, so there is no tolerance to have); **one row** on the lean, from the lattice — the strip cannot locate something along the slit to better than the sample it is made of; **one 8-bit code value** on the width | Yes. The position readings are exact fetches; the lean is a **coverage-weighted** centroid, never a thresholded one | The position and width readings run at 320×180 on both axes; **the lean runs at 320×180 and 1280×720**, because the predicted row scales with the picture's height and a formula quietly fitted to 180 rows would show up at 720. It does not: 0.031 and 0.000 of a row |
 | `--resize` | no column is darkened when the composition changes resolution mid-take | **Exact**: white in, white out, so any value below 255 is the defect | Yes | The check IS a raster change — 320×180 in, 400×200 in, with the output left at 320×180 |
+| `--construct` | the first constructor in the process, and the slowest of fifty, take under a millisecond | **One millisecond**, stated: two orders above what declaring eighteen parameters costs (tens of µs here) and an order below the 11 ms Arena took to overtake a sibling's 16 ms constructor | Yes — **no GL at all**. But it is a TIMING, so it is not in ctest: a shared runner can be slow for reasons that are not the plugin | Yes — no raster |
+| `--glstate` | after `InitGL` and every draw, the host's framebuffer, viewport, clear colour, pack/unpack alignment, blend, program, VAO, array buffer, active unit and units 0–7 come back as they were | **Zero.** A count of state left different; there is nothing to be near | Yes. It reads GL state, not pixels | Run at 320×180 through the frames that allocate: the first, a Sweep Length change, an Axis flip and a resolution change (320×180 → 400×200) |
+| `--hostclock` | Resolume's clock (ms, undeclared, 499,217,238 ms in, each instant drawn three times, the real clock moving 2 ms between draws) gives the declared clock's column count and head **exactly**, the same strip column for column, and three draws against one the same picture **bitwise** | **Zero** | Yes. The count and head are plugin state; the strips are stamped flat fields; the x3-vs-x1 comparison is a picture against itself | Run at 320×180, half full (150 frames) and wrapped (500), and at the fastest film speed for x3 against x1 |
+| `--overrun` | a frame owing 20 columns into an 8-column ring leaves the head, and every block, where writing all 20 would; Once keeps the first columns | **One 8-bit code value**, from the ring's storage; the fields are 40 and 200 so every blend k/20 is an exact code. The head is **exact** | Yes. Flat fields | Run at 320×180 under Scroll (Linear and Nearest), Build and Once |
+| `--repeat N` | not a check: every check, `--out`, `--pipe` and `--bench` with each frame drawn N times under the same `SetTime` | verify.sh runs the whole suite at `--repeat 3`, and four looks drawn once and three times must be **byte-identical** PNGs | Yes | As the checks it runs |
 | `--negative` | nine perturbations, asserted to FAIL | n/a | Yes | Run at 320×180 |
 | `--bench` | — | **Not pass/fail.** There is no threshold worth asserting on somebody else's GPU | — | — |
+
+The four checks added in v0.1.1 have no perturbation in `--negative`. Each was
+shown to fail instead on v0.1.0's code, which carried the very defect it guards
+(see the make trap above before repeating that).
 
 ### The negative controls
 
@@ -428,6 +514,14 @@ has gone soft and the number it prints means nothing.
   with no meaning that was nonetheless close enough to look like a pass on the
   slower ones. They now plan the take so the ring cannot wrap, and say so
   loudly if it does.
+- **0.1.1.** Every check up to then declared its clock and drew each frame
+  once, which is the one thing Resolume never does. `--hostclock` is the first
+  that does neither, and it found two defects at once on v0.1.0's code: the
+  settling frame's burst (163 columns where there should be 149, 17 of 320
+  wrong) and repeat draws taking columns of their own (three draws against one,
+  10,451 of 57,600 pixels different). `--overrun` found the whole-ring cap
+  writing the oldest columns, `--glstate` the clear colour, and `--construct`
+  the shell in the constructor. All four are in the traps above.
 
 ### One thing the audit did check, by breaking the plugin
 
@@ -445,12 +539,13 @@ correctness one, and `--ring` is what says the strip is right at all.
 ### What this audit does NOT cover
 
 - **The GPU-less rasteriser is no longer a gap (2026-09-23).** `ci.yml` ran on GitHub's macOS runner, which has no GPU, so
-  the harness ran on Apple's software renderer. All twelve ctest checks
+  the harness ran on Apple's software renderer. All twelve of v0.1.0's ctest checks
   (`--schedule`, `--static`, `--ring`, `--clock`, `--interp`, `--width`,
   `--matched`, `--reverse`, `--sync`, `--slit`, `--resize`, `--negative`) and
   the control sweep (`tools/sweep.py --size 160x90 --frames 24`) passed there.
   The argument above — that none of these checks *can* depend on the
-  rasteriser — has held on a second one.
+  rasteriser — has held on a second one. ctest now has fifteen (`--glstate`,
+  `--hostclock` and `--overrun` added; `--construct` left out on purpose).
 - **Nothing here has run on Intel.** The build is universal and `lipo` says so,
   but only the arm64 slice has ever executed.
 - The `--reverse` tolerance of 0.03 is the one number in the table that is
@@ -465,8 +560,17 @@ correctness one, and `--ring` is what says the strip is right at all.
 **Verified, by measurement, on this machine (Apple Silicon, macOS 26.4,
 `4.1 Metal - 90.5`):**
 
-- **99 assertions**, all passing, across twelve check suites. The headline numbers
-  are in the table above and `tools/verify.sh` prints them on every run.
+- **120 assertions**, all passing, across sixteen check suites, and the whole
+  suite again with every frame drawn three times. The headline numbers are in
+  the table above and `tools/verify.sh` prints them on every run.
+- **Resolume's own clock gives the declared clock's strip** — milliseconds,
+  undeclared, 499,217,238 ms in, each instant drawn three times: the same
+  column count and head exactly, 0 of 320 columns different, and three draws
+  against one bit-identical (`--hostclock`).
+- **The host's GL state comes back as it was** — 0 changes over every
+  `InitGL` and draw of `--glstate`'s six cases, the allocating frames included.
+- **A constructor takes microseconds** — tens of µs, the first in the process
+  included, against a one-millisecond limit (`--construct`).
 - **A still picture renders as bitwise-constant streaks** — 0 code values of
   difference over 2.3 million samples, at three rasters, at 1:1 and magnified,
   on both axes, and with a wide and leaned slit.
@@ -504,6 +608,10 @@ correctness one, and `--ring` is what says the strip is right at all.
   `sync-about.py` and `ATTRIBUTIONS.md` by `sync-attributions.py`; the project
   is registered in the website's projects.json (beta, with a guide) and in the
   backend's sync-about TARGETS, names.json, visibility.json and derived.json.
+- **macOS, in Resolume Arena 7.29** (Apple M4 Max, 2026-11-28): a local v0.1.1
+  build, driven through Arena's REST API. All six Arena-native presets are
+  listed and recall exactly. Drawn there on a still test card only.
+- **Windows, v0.1.1:** WINDOWS_PENDING
 - **Windows, in Resolume Arena 7.27.1** (win-lab, llvmpipe, 2026-09-23): a CI build loads, registers as `SW Photofinish` / `PF01` / effect, matches all 19 host parameters and renders — 8 of 9 gate checks. The time controls (Time Per Column, Interpolate, Fill, Background, Freeze) read dead on the gate's still picture, which a strip camera turns into identical streaks at any setting; the sweep proves them live on a moving card.
 - **The render cost** (`pftest --bench --frames 200`, after a 20-frame warm-up,
   `glFinish` on both sides):
@@ -519,30 +627,104 @@ correctness one, and `--ring` is what says the strip is right at all.
   per-column work is draw-call overhead rather than fill, and the frame is
   dominated by the copy and the strip pass.
 
+  Three draws a frame, as Resolume draws (`--bench --repeat 3`), cost about
+  1.1 ms at 4K, down from about 1.45 ms in v0.1.0: a repeat skips the copy
+  and takes no columns, so it is little more than the strip pass.
+
 **Assumed, or not yet done:**
 
-- **Never loaded into Resolume on macOS.** Everything here was compiled, rendered and
-  measured offline against the real plugin class in a headless CGL context,
-  plus one load in the fleet's own `oxbow` host. Nothing has driven Arena on macOS. How
-  the parameters *present* — whether three groups read sensibly in the
-  inspector, whether `Sweep Length` clearing the strip mid-drag is acceptable
-  in practice, whether `Time Per Column` wants a different curve once somebody
+- **Never watched on moving video in Resolume.** On macOS the only Arena run
+  (7.29, v0.1.1) went through the REST API and drew the presets on a still
+  test card. Everything about the strip on moving pictures was compiled,
+  rendered and measured offline against the real plugin class in a headless
+  CGL context, plus one load in the fleet's own `oxbow` host. How the
+  parameters *present* — whether three groups read sensibly in the inspector,
+  whether `Sweep Length` clearing the strip mid-drag is acceptable in
+  practice, whether `Time Per Column` wants a different curve once somebody
   has their hand on it — is untested.
 - **Never run on an Intel Mac.** The build is universal and `lipo` says so, but
   only the arm64 slice has ever executed. The render cost above is macOS
   (Apple Silicon) only.
-- **The host's clock unit has only been asserted, not observed.** The
-  milliseconds-or-seconds calibration is the fleet's, copied, and the harness
-  declares seconds outright so the inference path is never exercised here. A
-  host that sends milliseconds has not been watched doing it. This is the
-  single most consequential untested path in the plugin: get the unit wrong by
-  a factor of a thousand and every frame asks for a thousand times too many
+- **The host's clock unit is checked offline, not watched.** The
+  milliseconds-or-seconds calibration is the fleet's, copied. Since v0.1.1
+  `--hostclock` exercises the inference path against what Resolume was
+  measured sending (milliseconds, undeclared, days in, each instant drawn
+  three times), and it was wrong there in two ways until then. It has still
+  not been watched settling on moving video in a real host. It remains the
+  single most consequential path in the plugin: get the unit wrong by a
+  factor of a thousand and every frame asks for a thousand times too many
   columns.
 - **`Sync` has never seen a real `SetBeatInfo`.** The check runs at the SDK's
   default 120 bpm, which is what a host that never calls it leaves in place. A
   tempo change mid-take has not been tried.
-- **No bar-line lock, no presets, no OpenFX.** See the
+- **No bar-line lock, no in-plugin preset control, no OpenFX.** See the
   decisions above.
+
+---
+
+## Arena-native presets (0.1.1)
+
+Resolume's own preset menu is a folder of XML files,
+`Documents/Resolume <Edition>/Presets/Video Effects/SW Photofinish/`, read once
+when Resolume starts. The plugin writes its six there itself, from the end of
+its constructor: Arena's plugin scan constructs it before Arena lists presets,
+so they appear on the very first launch, with nothing to install.
+
+    presets/arena.json            what the presets are (names + values, by control name, plus keep/leave)
+    presets/arena-schema.json     what Arena calls each control, harvested from a running Arena
+    presets/arena/**.xml          generated from the two, committed, compiled into the plugin
+    cmake/ArenaPresets.cmake      turns the XML into a C++ array (vendored)
+    source/ArenaPresets.{h,cpp}   writes them out under a ledger (vendored)
+
+The kit is `stoatworks-backend/resolume-presets/` (MIT). Fix the vendored
+copies there and re-run its `sync.sh`, never here. Its `arena_presets.py` has
+`harvest` (the schema, from a running Arena), `build` (the XML), `check` (in a
+running Arena: every preset listed, and recalling each gives the values asked
+for) and `shots`.
+
+**To change a preset:** edit `presets/arena.json`, run
+`arena_presets.py build .`, then build. Each XML is a `CMAKE_CONFIGURE_DEPENDS`,
+so an edited one re-runs CMake's configure on the next build and the new bytes
+are compiled in. `tools/verify.sh`'s "Arena presets" step runs
+`arena_presets.py build . --check` and fails if the committed XML is not what
+`arena.json` says; it skips, saying the XML is unchecked, on a machine without
+the kit (`ARENA_PRESETS_KIT` points it elsewhere). A new control, or a renamed
+one, needs a fresh `harvest` first.
+
+**What the installer does.** `stoatworks::arena_presets::installBundled()` is
+the last thing the constructor does, and runs once per process
+(`std::call_once`). Outside Arena and Avenue it returns before writing or
+logging anything, which is also why `--construct` can hold the constructor to
+microseconds: the harness is not Arena. Inside Resolume it is the one piece of
+disk work a constructor does, at the plugin scan, where no instance is being
+torn down beside it. Its ledger,
+`~/Library/Application Support/Stoatworks/arena-presets/PF01-<edition>.txt`
+(`%APPDATA%\Stoatworks\arena-presets\` on Windows), is what lets it replace only
+a preset it wrote and nobody edited: an edited one keeps the edit, a deleted
+one stays deleted, a file of the same name it never wrote is left alone, and a
+missing `SW Photofinish` folder means a fresh install of all six.
+`STOATWORKS_ARENA_PRESETS=off` stops it. Every failure is logged and swallowed.
+
+**Its log line opens the log early.** The installer logs through `presetLog`,
+which calls `diag::init()` first, so in Resolume its one line ("arena presets:
+... written, ... updated, ...") can open the log from the first constructor,
+before any `InitGL`. It logs only when it did something, failed, or was
+switched off; once the ledger says this exact set is installed, it costs one small file read
+and says nothing.
+
+**What the presets set and leave.** `keep` is Opacity, Slit Position, Axis,
+Direction, Mix and Freeze: they depend on the footage and the show, and no
+preset stores them. Every preset that sets Time Per Column also sets
+Sync = Free, because Beat and Bar ignore it; **Beat Sweep** sets Sync = Beat and
+`leave`s Time Per Column, so the operator's own film speed is still there on
+the way back to Free. A preset that changes Sweep Length clears the strip, as
+the slider does. **Once is deliberately in no preset**: it fills one pass and
+holds, and only a Sweep Length or Axis change starts it again.
+
+Proved on macOS in Arena 7.29 (Apple M4 Max), a local build driven through
+Arena's REST API: all six listed and recalled exactly. They were drawn there
+on a still test card, so none of their moving-video behaviour has been seen in
+Resolume; `pftest` is where that is checked.
 
 ---
 
@@ -566,8 +748,10 @@ dropdown stores the display slot, so the page carries the slot-to-value table
 the host would — Fill reads Build, Once, Scroll and stores 0, 2, 1), and
 `EnsureBuffers()` / `ProcessOpenGL()` pass for pass: two frame copies, the
 previous one seeded on the first frame and after a resize, the ring cleared
-whenever its shape moves, the whole-ring cap, Fill = Once stopping, and one draw
-per column into a one-pixel-wide viewport.
+whenever its shape moves, the whole-ring cap (since v0.1.1 skipping the
+earliest owed columns, as the plugin does), Fill = Once stopping, and one draw
+per column into a one-pixel-wide viewport. v0.1.1's repeat-draw handling is
+not ported, nor is the clock-unit vote (see *What is not the plugin*).
 
 That port was cross-checked once, on 2026-09-24, and nothing re-runs it:
 `SweepColumns` at 960 and 540, `SlitWidthPixels` and `TimePerColumnSeconds` at
@@ -592,15 +776,11 @@ absent. There is no audio caveat beyond that: the plugin has no audio input.
 **Decided without asking.** The clip list starts on *Lights on black* — three
 blobs crossing the slit both ways at different speeds put the stretched, the
 squashed and the backwards runner on screen at once. The presets are the page's
-own (the plugin ships none) and are plain parameter values. A line under the
+own, plain parameter values, not the plugin's six Arena-native ones (which
+live in Resolume's menu, not in the plugin's parameters). A line under the
 canvas reports the ring's shape, the head and the columns taken last frame,
 because the ring is state a visitor cannot otherwise see, and Sweep Length
 clearing it would otherwise read as a glitch.
-
-**Left stale on purpose.** `docs/USER-GUIDE.md` still says there is no browser
-demo. The guide is rendered to a PDF and to the website by `build_guides.py`,
-which is a release chore rather than a demo one; correct it at the next guide
-sync.
 
 Deploy with `cf-run npx wrangler deploy` from the repo root; there is no build
 step. Verify by content, not by status code:
