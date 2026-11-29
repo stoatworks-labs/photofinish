@@ -611,7 +611,7 @@ correctness one, and `--ring` is what says the strip is right at all.
 - **macOS, in Resolume Arena 7.29** (Apple M4 Max, 2026-11-28): a local v0.1.1
   build, driven through Arena's REST API. All six Arena-native presets are
   listed and recall exactly. Drawn there on a still test card only.
-- **Windows, v0.1.1:** WINDOWS_PENDING
+- **Windows, v0.1.1:** In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, 9 controls change the picture, and all 6 presets are listed and recall exactly. Time Per Column, Fill, Background and Interpolate can't show anything on the gate's one still picture (a strip camera pointed at a still writes the same column every time); `tools/sweep.py` checks them on moving video.
 - **Windows, in Resolume Arena 7.27.1** (win-lab, llvmpipe, 2026-09-23): a CI build loads, registers as `SW Photofinish` / `PF01` / effect, matches all 19 host parameters and renders — 8 of 9 gate checks. The time controls (Time Per Column, Interpolate, Fill, Background, Freeze) read dead on the gate's still picture, which a strip camera turns into identical streaks at any setting; the sweep proves them live on a moving card.
 - **The render cost** (`pftest --bench --frames 200`, after a 20-frame warm-up,
   `glFinish` on both sides):

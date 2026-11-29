@@ -27,7 +27,7 @@ is a third as wide. Everything that stood still is a flat streak.*
 > macOS, v0.1.1 has been loaded into Resolume Arena 7.29, where its six presets are listed and
 > recall exactly, but it was only drawn there on a still test card: **the strip on moving video
 > has never been watched in Resolume**, and how the controls feel under a hand is untested.
-> WINDOWS_PENDING Before that, on Windows, a build of v0.1.0 loaded, registered and rendered in
+> In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, 9 controls change the picture, and all 6 presets are listed and recall exactly. Time Per Column, Fill, Background and Interpolate can't show anything on the gate's one still picture (a strip camera pointed at a still writes the same column every time); `tools/sweep.py` checks them on moving video. Before that, on Windows, a build of v0.1.0 loaded, registered and rendered in
 > Resolume Arena 7.27.1, with every control matching what the plugin declares, but on software
 > rendering, so that says nothing about a GPU. **Try it on a spare layer first**, and please tell
 > me about anything that misbehaves.

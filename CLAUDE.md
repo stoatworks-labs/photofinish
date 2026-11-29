@@ -159,7 +159,7 @@ Each check, one line each:
   Arena-native presets. On macOS, a local build in Arena 7.29 (Apple M4 Max),
   driven through its REST API: all six presets listed and recalled exactly,
   drawn on a still test card; `tools/verify.sh` passes. Windows:
-  WINDOWS_PENDING
+  In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate: it loads, draws and stays up, 9 controls change the picture, and all 6 presets are listed and recall exactly. Time Per Column, Fill, Background and Interpolate can't show anything on the gate's one still picture (a strip camera pointed at a still writes the same column every time); `tools/sweep.py` checks them on moving video.
 
 ## Not done yet
 - Never watched in Resolume on moving video: in Arena the presets were drawn
